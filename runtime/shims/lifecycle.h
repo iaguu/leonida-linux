@@ -2,7 +2,7 @@
 // oversized top-level console window fitting + suspend-on-close hook (CreateWindowExA/W).
 #pragma once
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstddef>
 #include <utility>

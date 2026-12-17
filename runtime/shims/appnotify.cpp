@@ -13,7 +13,7 @@
 //
 // Each registration returns a distinct tracked handle in-process, never touches freed or foreign handles on unregister,
 // and normalizes console/host WER paths offline without writing to disk or mutating host WER state.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstring>

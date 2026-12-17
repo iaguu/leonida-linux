@@ -18,7 +18,7 @@
 #define NOMINMAX
 #endif
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <algorithm>
 #include <atomic>
@@ -72,7 +72,11 @@ std::atomic<HWND> g_title_window{nullptr};
     if (auto* exit_process = reinterpret_cast<ExitProcessFn>(rt::shims::find("kernel32.dll", "ExitProcess"))) {
         exit_process(0);
     }
+#ifdef _WIN32
     ExitProcess(0);
+#else
+    std::_Exit(0);
+#endif
 }
 
 // Runs every registration still in the list, with the registration lock held for the whole loop: an Unregister on
@@ -118,6 +122,7 @@ void trigger_suspend_and_exit() {
     }).detach();
 }
 
+#ifdef _WIN32
 LRESULT CALLBACK lifecycle_wnd_proc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_SYSCOMMAND && (wparam & 0xFFF0u) == SC_CLOSE) {
         trigger_suspend_and_exit();
@@ -173,6 +178,8 @@ void adopt_title_window(HWND hwnd, bool candidate) {
     if (g_title_window.compare_exchange_strong(expected, hwnd)) install_window_hook(hwnd);
 }
 
+#endif  // _WIN32
+
 ULONG WINAPI register_app_state_change(AppStateRoutine routine, PVOID context, PVOID* registration) {
     if (!routine || !registration) return ERROR_INVALID_PARAMETER;
     std::uintptr_t id = 0;
@@ -197,6 +204,7 @@ void WINAPI unregister_app_state_change(PVOID registration) {
                list.end());
 }
 
+#ifdef _WIN32
 HWND WINAPI create_window_ex_w_shim(DWORD ex_style, LPCWSTR class_name, LPCWSTR window_name, DWORD style, int x, int y,
                                     int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID param) {
     const bool candidate = prepare_title_window(parent, style, ex_style, x, y, width, height);
@@ -214,6 +222,8 @@ HWND WINAPI create_window_ex_a_shim(DWORD ex_style, LPCSTR class_name, LPCSTR wi
     adopt_title_window(hwnd, candidate);
     return hwnd;
 }
+
+#endif  // _WIN32
 
 }  // namespace
 
@@ -264,10 +274,12 @@ SHIM_TABLE(lifecycle,
     APP_NOTIFY_API("api-ms-win-core-psm-appnotify-l1-1-0.dll"),
     APP_NOTIFY_API("api-ms-win-core-psm-appnotify-l1-1-1.dll"),
     APP_NOTIFY_API("kernelbase.dll"),
+#ifdef _WIN32
     WINDOW_API("user32.dll"),
     WINDOW_API("ext-ms-win-rtcore-ntuser-window-l1-1-0.dll"),
     WINDOW_API("ext-ms-win-rtcore-ntuser-window-l1-1-1.dll"),
     // The title's import table names CreateWindowExA from the ANSI set.
     {"ext-ms-win-rtcore-ntuser-window-ansi-l1-1-0.dll", "CreateWindowExA",
      reinterpret_cast<void*>(&create_window_ex_a_shim)},
+#endif
 );

@@ -1,7 +1,7 @@
 // The registry answer for the console model: HKLM\Software\Microsoft\Windows NT\CurrentVersion\OEM, ConsoleMode.
 // See console_registry.cpp. This header is the test seam; the title reaches the shim through rt::shims::find.
 #pragma once
-#include <windows.h>
+#include "win32_compat.h"
 
 namespace rt::shims::console_registry {
 

@@ -19,7 +19,7 @@
 // GPL-3.0-or-later): the pseudo-key design and the way a null buffer, the size and the type are answered. The
 // hook in xbox-emulator crates/compat/compat-common/src/gdk/hook.rs (commit 0284e83, GPL-3.0) did the same with
 // an import patch. Written here in C++ against the documented RegQueryValueExW contract.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cstdio>

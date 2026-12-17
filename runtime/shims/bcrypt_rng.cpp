@@ -7,12 +7,17 @@
 //   - delegates hardware CSPRNG generation to dynamically loaded host bcrypt.dll (with SystemFunction036 fallback);
 //   - supports an optional deterministic LEONIDA_RNG_SEED=<uint64> mode (decimal or 0x hex) for reproducible
 //     testing/debugging runs.
-#include <windows.h>
+#include "win32_compat.h"
 
+#ifdef _WIN32
 #ifndef _NTDEF_
 using NTSTATUS = LONG;
 #endif
 #include <bcrypt.h>
+#else
+#include <cerrno>
+#include <sys/random.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -142,6 +147,18 @@ NTSTATUS host_random(BCRYPT_ALG_HANDLE host_handle, PUCHAR pbBuffer, ULONG cbBuf
             if (st >= 0) return st;
         }
         if (g_rtl_gen_random && g_rtl_gen_random(pbBuffer, cbBuffer)) return kStatusSuccess;
+#ifndef _WIN32
+        size_t done = 0;
+        while (done < cbBuffer) {
+            const ssize_t n = ::getrandom(pbBuffer + done, cbBuffer - done, 0);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                return kStatusUnsuccessful;
+            }
+            done += static_cast<size_t>(n);
+        }
+        return kStatusSuccess;
+#endif
     }
     return kStatusUnsuccessful;
 }

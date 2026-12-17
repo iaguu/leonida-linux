@@ -9,7 +9,7 @@
 // GPL-3.0-or-later); 0x68 for the Scarlett devkit is the value xbox-emulator's xpal and gdk/hook.rs use (commit
 // 0284e83, GPL-3.0).
 #pragma once
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstdlib>
