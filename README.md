@@ -1,31 +1,71 @@
 <h1 align="center">
   <br>
   <a>
-  <img src="assets/logo.svg" alt="Leonida Continued" width="200">
+  <img src="assets/logo.svg" alt="Leonida Linux" width="200">
 </a>
 
   <br>
-  <b>Leonida Continued</b>
+  <b>Leonida Linux</b>
   <br>
 </h1>
 
-<h4 align="center">Grand Theft Auto VI (Xbox Series) running on Windows, from your own copy.
+<h4 align="center">Native Linux/POSIX + Vulkan port of <a href="https://git.leonida.now/leonida/mandy">Leonida Continued (Mandy)</a> — GPL-3.0-or-later.
 </h4>
 
 <p align="center">
-  <a href="docs/i18n/README.md">Other languages</a> |
-  <a href="#where-it-stands">Status</a> |
-  <a href="#playing-it">Playing it</a> |
-  <a href="#known-problems">Known problems</a> |
-  <a href="#the-rest-of-the-repository">The rest of the repository</a> |
-  <a href="#want-to-help">Want to help?</a> |
+  <a href="docs/linux-port.md">Linux Port Progress</a> |
+  <a href="#linux-port-status">Linux Status</a> |
+  <a href="#building-and-testing-on-linux">Build on Linux</a> |
+  <a href="#where-it-stands">Upstream Status</a> |
   <a href="#credits">Credits</a> |
-  <a href="#license">License</a> |
-  <a href="https://discord.gg/GrandTheftPC">Discord</a> |
-  <a href="https://t.me/mandyport">Telegram</a>
+  <a href="#license">License</a>
 </p>
 
-Leonida runs the Xbox Series version of Grand Theft Auto VI on a Windows PC. The console's CPU is x86-64 like a
+> [!IMPORTANT]
+> **Zero game files, keys, or proprietary binaries.** This fork contains only open-source translation/runtime code and synthetic/homebrew tests under **GPL-3.0-or-later**, preserving all upstream credits to [Leonida Continued](https://git.leonida.now/leonida/mandy) and [VIctory](https://github.com/Marvisak/VIctory).
+
+<a id="linux-port-status"></a>
+
+## Linux Port Status (`linux-port`)
+
+This fork incrementally ports Leonida's Windows-only runtime shims (`runtime/shims/`) to **Linux/POSIX** via `runtime/shims/win32_compat.h` (without breaking `_WIN32` builds), building directly on top of Leonida's existing native Linux **Vulkan 1.3/1.4 + SPIR-V** pipeline (`runtime/shims/d3d12_vulkan_device.cpp` and `tools/spirv_*.py`).
+
+| Layer | Current Linux Status |
+| :--- | :--- |
+| **Vulkan 1.4 / SPIR-V / GFX10 Tiling (`runtime/`)** | **333/333** CMake/Ninja targets build cleanly on GCC 14.2; **140/155** synthetic C++/Vulkan tests pass on Mesa `llvmpipe` (8 CLI harnesses, 6 hardware-feature skips, 1 `llvmpipe` texel-offset limit) |
+| **Python SPIR-V / Swizzle / CPU Suite (`tests/`)** | **87 passed, 12 skipped, 47 subtests passed** (`pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py`) |
+| **Already Portable Shims (`runtime/shims/`)** | **7** shims with 0 `<windows.h>` deps (`d3d12_vulkan_device`, `d3d12_com`, `dxgi_com`, `d3d12_xs_pso_stream`, `d3d12_xs_rootsig`, `package_splash`, `xbox_present`) |
+| **Ported Win32 Shims (`linux-port`)** | **7 / 30** ported & tested natively on Linux (`bcrypt_rng` via `getrandom()`, `console_registry`, `appnotify`, `lifecycle`, `registry`, `xg_xs`, `winhttp_offline`) |
+| **Remaining Backlog** | `xgameruntime*` offline (5), `file_system`/`dstorage` (2), `silent_audio`/`acphal`/`xapu*`/`gameinput*`/`com_shim` (8), `ws2_offline` (1), `xmem`/`d3d12_xs_device`/`process`/`library_loader`/`xbox_bvh_builder` (5+) |
+
+See [`docs/linux-port.md`](docs/linux-port.md) for the full scorecard, test matrix, and roadmap.
+
+<a id="building-and-testing-on-linux"></a>
+
+## Building and Testing on Linux (Synthetic / Vulkan)
+
+No game files are required to build and run the Linux synthetic test suite:
+
+```bash
+# Debian / Ubuntu dependencies
+sudo apt install cmake ninja-build g++ libvulkan-dev vulkan-tools mesa-vulkan-drivers glslang-tools spirv-tools python3 python3-pytest
+
+# Configure & build portable core + ported Linux shims
+cmake -S runtime -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
+cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test
+
+# Run tests
+./build-linux/root_signature_test
+./build-linux/host_cpu_test
+./build-linux/linux_shims_block1_test
+./build-linux/linux_shims_block2_test
+```
+
+---
+
+## Upstream Overview (Leonida Continued)
+
+Leonida runs the Xbox Series version of Grand Theft Auto VI on a PC. The console's CPU is x86-64 like a
 PC's, so the game's own code is loaded and run natively; the console's system software is reimplemented, and its
 graphics programs are translated for the PC's graphics card. You load a save and play in the open world.
 
