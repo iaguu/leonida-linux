@@ -34,8 +34,10 @@
 // Not modelled by the second model: compression metadata planes (HTILE, CMASK, FMASK, DCC), addressing and copies for
 // the pipe/bank XOR modes (_X, _T) and MSAA (they need the GPU's pipe configuration; the host renders those targets),
 // and the slots no caller reaches (element coordinate, view descriptor), which log once and return E_NOTIMPL.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <intrin.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -54,7 +56,18 @@
 #include "../src/console_texture_layout.h"
 #include "shims.h"
 #include "xg_xs_layout.h"
+#ifdef _WIN32
 #include "../src/title_page_watch.h"
+#else
+namespace leonida::title_texel_writes {
+inline void note(const void*, size_t) {}
+}  // namespace leonida::title_texel_writes
+namespace leonida::title_xg_layouts {
+struct Key { uint32_t dim, fmt, height; uint16_t depth, mips; uint64_t width; };
+template <typename T>
+inline void note(const Key&, const T&) {}
+}  // namespace leonida::title_xg_layouts
+#endif
 
 namespace {
 

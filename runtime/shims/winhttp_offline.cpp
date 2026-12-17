@@ -25,8 +25,10 @@
 // Each refused server is logged once ("[rt] winhttp: offline, refused <host>:<port>"), which says what a title tried
 // to reach. Only images mapped by the loader see these: they are bound through the registry, the runtime's own code
 // calls the host directly.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <winhttp.h>
+#endif
 
 #include <atomic>
 #include <cstdio>

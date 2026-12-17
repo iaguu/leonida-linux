@@ -5557,3 +5557,18 @@ if(NOT WIN32)
   target_include_directories(linux_shims_block1_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(linux_shims_block1_test PRIVATE Threads::Threads)
 endif()
+
+if(NOT WIN32)
+  add_executable(linux_shims_block2_test
+    test/linux_shims_block2_test.cpp
+    shims/registry.cpp
+    shims/xg_xs.cpp
+    shims/winhttp_offline.cpp
+    shims/bcrypt_rng.cpp
+    shims/console_registry.cpp
+    shims/appnotify.cpp
+    shims/lifecycle.cpp
+  )
+  target_include_directories(linux_shims_block2_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_link_libraries(linux_shims_block2_test PRIVATE Threads::Threads)
+endif()

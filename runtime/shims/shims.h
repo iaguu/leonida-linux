@@ -1,6 +1,9 @@
 // Shim registry: reimplementations of console-only imports.
 // Add a DLL by writing a shims/<dll>.cpp with a SHIM_TABLE and listing it in CMakeLists.txt.
 #pragma once
+#if !defined(_WIN32) && !defined(__stdcall)
+#define __stdcall
+#endif
 #include <cstdint>
 #include <string>
 

@@ -1,5 +1,7 @@
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <intrin.h>
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -13,7 +15,15 @@
 #include <vector>
 
 #include "shims.h"
+#ifdef _WIN32
 #include "startup_trace.h"
+#else
+namespace rt::startup_trace {
+inline bool enabled() { return false; }
+inline std::string quote(const std::string& s) { return '"' + s + '"'; }
+inline void event(const char*, const std::string&) {}
+}  // namespace rt::startup_trace
+#endif
 
 namespace rt::shims {
 namespace {
@@ -177,6 +187,7 @@ std::string describe_address(uint64_t addr) {
                 return std::string(head) + " = " + module + tail;
             }
     }
+#ifdef _WIN32
     HMODULE host = nullptr;
     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCSTR>(addr), &host) && host) {
@@ -187,6 +198,7 @@ std::string describe_address(uint64_t addr) {
                       static_cast<unsigned long long>(addr - reinterpret_cast<uint64_t>(host)));
         return std::string(head) + " = host module " + (slash ? slash + 1 : path) + tail;
     }
+#endif
     return std::string(head) + " = not inside any module";
 }
 
@@ -230,6 +242,7 @@ extern "C" uint64_t rt_unimplemented(const char* what, const CallInfo* info) {
                      static_cast<unsigned long long>(info->rdx), static_cast<unsigned long long>(info->r8),
                      static_cast<unsigned long long>(info->r9), cls == ReturnClass::HResult ? "hresult" : "other",
                      cls == ReturnClass::HResult ? "E_NOTIMPL" : "0");
+#ifdef _WIN32
         if (IsDebuggerPresent()) {
             std::fprintf(stderr, "[rt]   debugger attached: breaking; continuing returns the `fail` value\n");
             std::fflush(stderr);
@@ -239,6 +252,11 @@ extern "C" uint64_t rt_unimplemented(const char* what, const CallInfo* info) {
         std::fprintf(stderr, "[rt]   no debugger attached: terminating the process (exit code %d)\n", kStopExitCode);
         std::fflush(stderr);
         TerminateProcess(GetCurrentProcess(), kStopExitCode);
+#else
+        std::fprintf(stderr, "[rt]   terminating the process (exit code %d)\n", kStopExitCode);
+        std::fflush(stderr);
+        std::_Exit(kStopExitCode);
+#endif
         return 0;  // not reached
     }
     if (first)
@@ -272,6 +290,7 @@ size_t g_pool_used = 0, g_pool_size = 0;
 std::mutex g_pool_mutex;
 void* g_stub = nullptr;  // under g_pool_mutex
 
+#ifdef _WIN32
 void* make_common_stub() {
     constexpr size_t kUnwindOffset = 0x80, kFunctionOffset = 0x90, kRegionSize = 0x1000;
     auto* region =
@@ -319,6 +338,7 @@ void* make_common_stub() {
     FlushInstructionCache(GetCurrentProcess(), region, kRegionSize);
     return region;
 }
+#endif  // _WIN32
 
 }  // namespace
 
@@ -383,6 +403,7 @@ std::string module_offset(uint64_t address) {
                 return module + b;
             }
     }
+#ifdef _WIN32
     HMODULE host = nullptr;
     if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                            reinterpret_cast<LPCWSTR>(address), &host) && host) {
@@ -398,6 +419,7 @@ std::string module_offset(uint64_t address) {
         std::snprintf(b, sizeof b, "+0x%llx", static_cast<unsigned long long>(address - reinterpret_cast<uint64_t>(host)));
         return "host:" + name + b;
     }
+#endif
     std::snprintf(b, sizeof b, "0x%llx", static_cast<unsigned long long>(address));
     return b;
 }
@@ -594,6 +616,9 @@ bool owns_dll(const std::string& dll_lower) {
 }
 
 void* make_unimplemented_thunk(const std::string& dll, const std::string& name) {
+#ifndef _WIN32
+    (void)dll; (void)name; return nullptr;
+#else
     std::lock_guard lock(g_pool_mutex);
     static std::map<std::string, void*> s_thunks;
     const std::string key = lower_ascii(dll) + "!" + name;
@@ -624,6 +649,7 @@ void* make_unimplemented_thunk(const std::string& dll, const std::string& name) 
     FlushInstructionCache(GetCurrentProcess(), t, kThunkSize);
     s_thunks.emplace(key, t);
     return t;
+#endif
 }
 
 void report_called_unimplemented() {

@@ -10,7 +10,11 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
+#ifdef _WIN32
 #include <dxgiformat.h>
+#else
+#include "win32_compat.h"
+#endif
 #include <utility>
 #include <vector>
 

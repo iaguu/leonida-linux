@@ -13,6 +13,8 @@
 #include <cwctype>
 #include <mutex>
 #include <shared_mutex>
+#include <string>
+#include <thread>
 
 #ifndef __stdcall
 #define __stdcall
@@ -38,6 +40,14 @@ using LPDWORD = DWORD*;
 using LPBYTE = BYTE*;
 using PVOID = void*;
 using LPVOID = void*;
+using LPCVOID = const void*;
+using PTP_CALLBACK_INSTANCE = void*;
+using PTP_SIMPLE_CALLBACK = void(CALLBACK*)(PTP_CALLBACK_INSTANCE, PVOID);
+inline BOOL TrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK cb, PVOID ctx, void*) {
+    if (!cb) return 0;
+    std::thread([cb, ctx]() { cb(nullptr, ctx); }).detach();
+    return 1;
+}
 using LPCSTR = const char*;
 using LPSTR = char*;
 using LPCWSTR = const wchar_t*;
@@ -85,6 +95,8 @@ struct RECT {
 };
 
 inline constexpr HRESULT S_OK = 0;
+inline constexpr bool SUCCEEDED(HRESULT hr) { return hr >= 0; }
+inline constexpr bool FAILED(HRESULT hr) { return hr < 0; }
 inline constexpr HRESULT E_INVALIDARG = static_cast<HRESULT>(0x80070057u);
 inline constexpr HRESULT E_OUTOFMEMORY = static_cast<HRESULT>(0x8007000Eu);
 inline constexpr HRESULT E_FAIL = static_cast<HRESULT>(0x80004005u);
@@ -159,5 +171,127 @@ inline int CompareStringOrdinal(LPCWSTR s1, int c1, LPCWSTR s2, int c2, BOOL ign
 
 inline HMODULE LoadLibraryExW(LPCWSTR, void*, DWORD) { return nullptr; }
 inline void* GetProcAddress(HMODULE, LPCSTR) { return nullptr; }
+
+
+#ifndef _ReturnAddress
+#define _ReturnAddress() __builtin_return_address(0)
+#endif
+#ifndef _AddressOfReturnAddress
+#define _AddressOfReturnAddress() __builtin_frame_address(0)
+#endif
+
+using DWORD_PTR = uintptr_t;
+using ULONG_PTR = uintptr_t;
+using UINT_PTR = uintptr_t;
+using LONG_PTR = intptr_t;
+using WORD = uint16_t;
+using INTERNET_PORT = uint16_t;
+using HINTERNET = void*;
+using LPURL_COMPONENTS = void*;
+
+inline constexpr HRESULT E_NOTIMPL = static_cast<HRESULT>(0x80004001u);
+inline constexpr HRESULT E_POINTER = static_cast<HRESULT>(0x80004003u);
+
+inline constexpr DWORD ERROR_INSUFFICIENT_BUFFER = 122;
+inline constexpr DWORD ERROR_PROC_NOT_FOUND = 127;
+inline constexpr DWORD CP_UTF8 = 65001;
+
+inline constexpr DWORD WINHTTP_FLAG_ASYNC = 0x10000000u;
+inline constexpr DWORD API_SEND_REQUEST = 5;
+inline constexpr DWORD WINHTTP_HANDLE_TYPE_SESSION = 1;
+inline constexpr DWORD WINHTTP_HANDLE_TYPE_CONNECT = 2;
+inline constexpr DWORD WINHTTP_HANDLE_TYPE_REQUEST = 3;
+inline constexpr DWORD WINHTTP_OPTION_HANDLE_TYPE = 9;
+inline constexpr DWORD WINHTTP_OPTION_CONTEXT_VALUE = 45;
+inline constexpr DWORD WINHTTP_CALLBACK_STATUS_HANDLE_CREATED = 0x00000400u;
+inline constexpr DWORD WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING = 0x00000800u;
+inline constexpr DWORD WINHTTP_CALLBACK_STATUS_REQUEST_ERROR = 0x00200000u;
+inline constexpr DWORD WINHTTP_CALLBACK_FLAG_ALL_NOTIFICATIONS = 0xffffffffu;
+
+inline constexpr DWORD ERROR_WINHTTP_BASE = 12000;
+inline constexpr DWORD ERROR_WINHTTP_INVALID_OPTION = ERROR_WINHTTP_BASE + 9;
+inline constexpr DWORD ERROR_WINHTTP_OPERATION_CANCELLED = ERROR_WINHTTP_BASE + 17;
+inline constexpr DWORD ERROR_WINHTTP_INCORRECT_HANDLE_TYPE = ERROR_WINHTTP_BASE + 18;
+inline constexpr DWORD ERROR_WINHTTP_INCORRECT_HANDLE_STATE = ERROR_WINHTTP_BASE + 19;
+inline constexpr DWORD ERROR_WINHTTP_CANNOT_CONNECT = ERROR_WINHTTP_BASE + 29;
+
+struct WINHTTP_ASYNC_RESULT {
+    DWORD_PTR dwResult;
+    DWORD dwError;
+};
+
+using WINHTTP_STATUS_CALLBACK = void(CALLBACK*)(HINTERNET, DWORD_PTR, DWORD, LPVOID, DWORD);
+#define WINHTTP_INVALID_STATUS_CALLBACK (reinterpret_cast<WINHTTP_STATUS_CALLBACK>(-1))
+
+inline thread_local DWORD g_linux_last_error = 0;
+inline void SetLastError(DWORD err) { g_linux_last_error = err; }
+inline DWORD GetLastError() { return g_linux_last_error; }
+
+inline int WideCharToMultiByte(UINT, DWORD, LPCWSTR src, int src_len, LPSTR dst, int dst_len, LPCSTR, BOOL*) {
+    if (!src) return 0;
+    const size_t n = (src_len < 0) ? (std::wcslen(src) + 1) : static_cast<size_t>(src_len);
+    std::string out;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t cp = static_cast<uint32_t>(src[i]);
+        if (cp < 0x80u) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800u) {
+            out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else if (cp < 0x10000u) {
+            out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        } else {
+            out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+            out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+        }
+    }
+    if (!dst || dst_len == 0) return static_cast<int>(out.size());
+    if (static_cast<size_t>(dst_len) < out.size()) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    std::memcpy(dst, out.data(), out.size());
+    return static_cast<int>(out.size());
+}
+
+
+enum DXGI_FORMAT : uint32_t {
+    DXGI_FORMAT_UNKNOWN = 0,
+    DXGI_FORMAT_R32G32B32A32_TYPELESS = 1,
+    DXGI_FORMAT_R32G32B32A32_FLOAT = 2,
+    DXGI_FORMAT_R32G32B32A32_UINT = 3,
+    DXGI_FORMAT_R32G32B32A32_SINT = 4,
+    DXGI_FORMAT_R16G16B16A16_TYPELESS = 9,
+    DXGI_FORMAT_R32G32_SINT = 18,
+    DXGI_FORMAT_R10G10B10A2_TYPELESS = 23,
+    DXGI_FORMAT_R8G8B8A8_UNORM = 28,
+    DXGI_FORMAT_R32_SINT = 43,
+    DXGI_FORMAT_R8G8_TYPELESS = 48,
+    DXGI_FORMAT_R16_SINT = 59,
+    DXGI_FORMAT_R8_TYPELESS = 60,
+    DXGI_FORMAT_A8_UNORM = 65,
+    DXGI_FORMAT_R9G9B9E5_SHAREDEXP = 67,
+    DXGI_FORMAT_BC1_TYPELESS = 70,
+    DXGI_FORMAT_BC1_UNORM = 71,
+    DXGI_FORMAT_BC1_UNORM_SRGB = 72,
+    DXGI_FORMAT_BC2_TYPELESS = 73,
+    DXGI_FORMAT_BC3_UNORM_SRGB = 78,
+    DXGI_FORMAT_BC4_TYPELESS = 79,
+    DXGI_FORMAT_BC4_SNORM = 81,
+    DXGI_FORMAT_BC5_TYPELESS = 82,
+    DXGI_FORMAT_BC5_SNORM = 84,
+    DXGI_FORMAT_B5G6R5_UNORM = 85,
+    DXGI_FORMAT_B5G5R5A1_UNORM = 86,
+    DXGI_FORMAT_B8G8R8A8_UNORM = 87,
+    DXGI_FORMAT_B8G8R8X8_UNORM_SRGB = 93,
+    DXGI_FORMAT_BC6H_TYPELESS = 94,
+    DXGI_FORMAT_BC7_UNORM_SRGB = 99,
+    DXGI_FORMAT_B4G4R4A4_UNORM = 115,
+};
 
 #endif  // _WIN32
