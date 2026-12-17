@@ -1,0 +1,73 @@
+name: Linux Port (Synthetic & Vulkan/llvmpipe)
+
+on:
+  push:
+    branches: [linux-port, main]
+  pull_request:
+    branches: [linux-port, main]
+
+jobs:
+  linux-build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build & Vulkan/llvmpipe toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build g++ \
+            libvulkan-dev vulkan-tools mesa-vulkan-drivers \
+            glslang-tools spirv-tools \
+            python3 python3-pytest
+
+      - name: Configure portable + Linux shims build
+        run: |
+          cmake -S runtime -B build-linux -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
+
+      - name: Build portable core and Linux shim tests
+        run: |
+          cmake --build build-linux --target \
+            root_signature_test \
+            host_cpu_test \
+            linux_shims_block1_test \
+            linux_shims_block2_test \
+            vulkan13_features_test \
+            vulkan_mesh_limits_test \
+            spirv_stage_link_test \
+            spirv_f16_halves_test \
+            spirv_stores_test \
+            vk_null_descriptor_test \
+            vk_shader_fma_test \
+            vk_command_replay_test \
+            gfx10_tiling_test \
+            gfx10_descriptors_test \
+            d3d12_state_map_test
+
+      - name: Run synthetic C++ and Vulkan (llvmpipe) tests
+        env:
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        run: |
+          cd build-linux
+          ./root_signature_test
+          ./host_cpu_test
+          ./linux_shims_block1_test
+          ./linux_shims_block2_test
+          ./vulkan13_features_test
+          ./vulkan_mesh_limits_test
+          ./spirv_stage_link_test
+          ./spirv_f16_halves_test
+          ./spirv_stores_test
+          ./vk_null_descriptor_test
+          ./vk_shader_fma_test
+          ./vk_command_replay_test
+          ./gfx10_tiling_test
+          ./gfx10_descriptors_test
+          ./d3d12_state_map_test
+
+      - name: Run synthetic Python SPIR-V / swizzle tests
+        run: |
+          pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py -q
