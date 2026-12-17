@@ -35,8 +35,8 @@ This fork incrementally ports Leonida's Windows-only runtime shims (`runtime/shi
 | **Vulkan 1.4 / SPIR-V / GFX10 Tiling (`runtime/`)** | **333/333** CMake/Ninja targets build cleanly on GCC 14.2; **140/155** synthetic C++/Vulkan tests pass on Mesa `llvmpipe` (8 CLI harnesses, 6 hardware-feature skips, 1 `llvmpipe` texel-offset limit) |
 | **Python SPIR-V / Swizzle / CPU Suite (`tests/`)** | **87 passed, 12 skipped, 47 subtests passed** (`pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py`) |
 | **Already Portable Shims (`runtime/shims/`)** | **7** shims with 0 `<windows.h>` deps (`d3d12_vulkan_device`, `d3d12_com`, `dxgi_com`, `d3d12_xs_pso_stream`, `d3d12_xs_rootsig`, `package_splash`, `xbox_present`) |
-| **Ported Win32 Shims (`linux-port`)** | **7 / 30** ported & tested natively on Linux (`bcrypt_rng` via `getrandom()`, `console_registry`, `appnotify`, `lifecycle`, `registry`, `xg_xs`, `winhttp_offline`) |
-| **Remaining Backlog** | `xgameruntime*` offline (5), `file_system`/`dstorage` (2), `silent_audio`/`acphal`/`xapu*`/`gameinput*`/`com_shim` (8), `ws2_offline` (1), `xmem`/`d3d12_xs_device`/`process`/`library_loader`/`xbox_bvh_builder` (5+) |
+| **Ported Win32 Shims (`linux-port`)** | **13 / 30** ported & tested natively on Linux (`bcrypt_rng`, `console_registry`, `appnotify`, `lifecycle`, `registry`, `xg_xs`, `winhttp_offline`, `acphal`, `xapu_queue`, `xapu_chad`, `xapu`, `chad`, `gameinput_no_sdl` — **362+ upstream assertions passing**) |
+| **Remaining Backlog** | `xgameruntime*` offline (5), `file_system`/`dstorage` (2), `silent_audio`/`com_shim`/`gameinput` (3), `ws2_offline` (1), `xmem`/`d3d12_xs`/`d3d12_xs_device`/`process`/`library_loader`/`xbox_bvh_builder` (6) |
 
 See [`docs/linux-port.md`](docs/linux-port.md) for the full scorecard, test matrix, and roadmap.
 
@@ -50,15 +50,21 @@ No game files are required to build and run the Linux synthetic test suite:
 # Debian / Ubuntu dependencies
 sudo apt install cmake ninja-build g++ libvulkan-dev vulkan-tools mesa-vulkan-drivers glslang-tools spirv-tools python3 python3-pytest
 
-# Configure & build portable core + ported Linux shims
+# Configure & build portable core + ported Linux shims & upstream shim test suites
 cmake -S runtime -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
-cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test
+cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test
 
 # Run tests
 ./build-linux/root_signature_test
 ./build-linux/host_cpu_test
 ./build-linux/linux_shims_block1_test
 ./build-linux/linux_shims_block2_test
+./build-linux/acphal_test
+./build-linux/xapu_chad_test
+./build-linux/xapu_test
+./build-linux/chad_test
+./build-linux/gameinput_no_sdl_test
+LEONIDA_INPUT_SCRIPT="0.5:a:0.2" ./build-linux/gameinput_no_sdl_test --input-script
 ```
 
 ---

@@ -7,7 +7,7 @@
 //                                         dereferences.
 //   gameinput_no_sdl_test --input-script  LEONIDA_INPUT_SCRIPT set: the scripted pad, found through device callbacks
 //                                         and read at chosen times of a fake clock.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstdio>

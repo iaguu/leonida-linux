@@ -40,8 +40,10 @@
 // (RFC 6716, section 3.1), clipped from first_frame, to frame_count and to what output_bytes holds, and that output
 // range is written with zeros, so the title sees streams advance at the right rate and the audio stays silent. With
 // the crate, fill() decodes the packet and writes its PCM instead.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <intrin.h>
+#endif
 
 #include <cstddef>
 #include <cstdint>

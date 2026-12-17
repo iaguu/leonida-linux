@@ -5571,4 +5571,46 @@ if(NOT WIN32)
   )
   target_include_directories(linux_shims_block2_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   target_link_libraries(linux_shims_block2_test PRIVATE Threads::Threads)
+
+  # Block 3 ported Audio HAL / DSP / APU / GameInput shims, tested directly with upstream test suites on Linux
+  add_executable(acphal_test
+    test/acphal_test.cpp
+    shims/acphal.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(acphal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(acphal_test PRIVATE Threads::Threads)
+
+  add_executable(xapu_chad_test
+    test/xapu_chad_test.cpp
+    shims/xapu_queue.cpp
+    shims/xapu_chad.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(xapu_chad_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(xapu_chad_test PRIVATE Threads::Threads)
+
+  add_executable(xapu_test
+    test/xapu_test.cpp
+    shims/xapu.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(xapu_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(xapu_test PRIVATE Threads::Threads)
+
+  add_executable(chad_test
+    test/chad_test.cpp
+    shims/chad.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(chad_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(chad_test PRIVATE Threads::Threads)
+
+  add_executable(gameinput_no_sdl_test
+    test/gameinput_no_sdl_test.cpp
+    shims/gameinput_no_sdl.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(gameinput_no_sdl_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(gameinput_no_sdl_test PRIVATE Threads::Threads)
 endif()

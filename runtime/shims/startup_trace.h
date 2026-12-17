@@ -23,7 +23,7 @@
 // The file can quote whatever the game prints: it stays on the player's machine (AGENTS.md, "No game data").
 #pragma once
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cerrno>
@@ -51,11 +51,19 @@ inline constinit std::atomic<bool> on{false};
 // paths can take it at any time, also after normal statics have been destroyed.
 class Lock {
 public:
+#ifdef _WIN32
     void lock() noexcept { AcquireSRWLockExclusive(&srw_); }
     void unlock() noexcept { ReleaseSRWLockExclusive(&srw_); }
 
 private:
     SRWLOCK srw_ = SRWLOCK_INIT;
+#else
+    void lock() noexcept { mtx_.lock(); }
+    void unlock() noexcept { mtx_.unlock(); }
+
+private:
+    std::mutex mtx_{};
+#endif
 };
 inline constinit Lock trace_lock{};
 inline Lock& mutex() noexcept { return trace_lock; }
@@ -122,6 +130,7 @@ inline void event(const char* kind, const std::string& fields = {}) {
     std::fflush(detail::file);
 }
 
+#ifdef _WIN32
 namespace detail {
 constexpr DWORD kDbgPrint = 0x40010006;      // DBG_PRINTEXCEPTION_C
 constexpr DWORD kDbgPrintWide = 0x4001000A;  // DBG_PRINTEXCEPTION_WIDE_C
@@ -364,6 +373,7 @@ inline LONG CALLBACK handler(EXCEPTION_POINTERS* info) {
     return EXCEPTION_CONTINUE_SEARCH;
 }
 }  // namespace detail
+#endif  // _WIN32
 
 inline void close();
 
@@ -371,6 +381,7 @@ inline void close();
 // opened before the loader reads anything, so overwriting would let `--trace` destroy an input, such as the image
 // itself. Returns false if the file exists or cannot be created; `error`, when given, receives the errno.
 inline bool open(const wchar_t* path, int* error = nullptr) {
+#ifdef _WIN32
     {
         const std::lock_guard lock(detail::mutex());
         if (detail::file) return true;
@@ -390,12 +401,44 @@ inline bool open(const wchar_t* path, int* error = nullptr) {
     detail::on.store(true, std::memory_order_release);
     event("trace_open", "\"pid\":" + std::to_string(GetCurrentProcessId()));
     return true;
+#else
+    if (!path) {
+        if (error) *error = EINVAL;
+        return false;
+    }
+    {
+        const std::lock_guard lock(detail::mutex());
+        if (detail::file) return true;
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0, path, -1, nullptr, 0, nullptr, nullptr);
+        if (bytes <= 1) {
+            if (error) *error = EINVAL;
+            return false;
+        }
+        std::string utf8(static_cast<size_t>(bytes), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8.data(), bytes, nullptr, nullptr);
+        errno = 0;
+        detail::file = std::fopen(utf8.c_str(), "wxb");
+        if (!detail::file) {
+            if (error) *error = errno ? errno : EINVAL;
+            return false;
+        }
+        detail::start = std::chrono::steady_clock::now();
+        detail::seq = 0;
+        static const int atexit_registered = std::atexit(&close);
+        (void)atexit_registered;
+    }
+    detail::on.store(true, std::memory_order_release);
+    event("trace_open", "\"pid\":" + std::to_string(GetCurrentProcessId()));
+    return true;
+#endif
 }
 
 // Removes the handler and closes the file (tests and process exit via atexit).
 inline void close() {
     detail::on.store(false, std::memory_order_release);
+#ifdef _WIN32
     if (detail::veh) RemoveVectoredExceptionHandler(detail::veh);
+#endif
     detail::veh = nullptr;
     const std::lock_guard lock(detail::mutex());
     if (detail::file) std::fclose(detail::file);

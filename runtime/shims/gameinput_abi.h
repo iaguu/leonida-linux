@@ -9,8 +9,10 @@
 // VERIFY: GameInput v1 and later (the 1.x-4.x NuGet packages) changed the interfaces. Which version the console
 // executable was built against is unknown until it is available; this file is v0.
 #pragma once
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <unknwn.h>
+#endif
 
 #include <cstddef>
 #include <cstdint>

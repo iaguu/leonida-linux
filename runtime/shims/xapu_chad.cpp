@@ -16,8 +16,10 @@
 //
 // HYPOTHESIS: XDspActivate's outputs point at zeroed memory owned by the connection. XDspSubmitCommand leaves *id at
 // the title's 0, so the zeroed status reads as "command 0 done, no error" and the title does not wait.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <intrin.h>
+#endif
 
 #include <cstdint>
 #include <cstring>

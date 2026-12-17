@@ -14,7 +14,7 @@
 //   - docs/retail_boot_chain.md, docs/retail_boot_frame_loop.md (Stop 28)
 //   - PR #6885 (call sites and parameter analysis), PR #7009 (audio/HAL bring-up).
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <algorithm>
 #include <array>

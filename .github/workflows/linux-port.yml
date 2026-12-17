@@ -35,6 +35,11 @@ jobs:
             host_cpu_test \
             linux_shims_block1_test \
             linux_shims_block2_test \
+            acphal_test \
+            xapu_chad_test \
+            xapu_test \
+            chad_test \
+            gameinput_no_sdl_test \
             vulkan13_features_test \
             vulkan_mesh_limits_test \
             spirv_stage_link_test \
@@ -56,6 +61,12 @@ jobs:
           ./host_cpu_test
           ./linux_shims_block1_test
           ./linux_shims_block2_test
+          ./acphal_test
+          ./xapu_chad_test
+          ./xapu_test
+          ./chad_test
+          ./gameinput_no_sdl_test
+          LEONIDA_INPUT_SCRIPT="0.5:a:0.2" ./gameinput_no_sdl_test --input-script
           ./vulkan13_features_test
           ./vulkan_mesh_limits_test
           ./spirv_stage_link_test

@@ -15,15 +15,7 @@
 #include <vector>
 
 #include "shims.h"
-#ifdef _WIN32
 #include "startup_trace.h"
-#else
-namespace rt::startup_trace {
-inline bool enabled() { return false; }
-inline std::string quote(const std::string& s) { return '"' + s + '"'; }
-inline void event(const char*, const std::string&) {}
-}  // namespace rt::startup_trace
-#endif
 
 namespace rt::shims {
 namespace {

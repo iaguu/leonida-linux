@@ -16,7 +16,7 @@
 // shared buffer (0x14000 + 128 * 0x1E00 bytes), commands are accepted and
 // dropped, the result queue stays empty.
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cstdint>

@@ -4,7 +4,7 @@
 // All 9 exports are resolved through rt::shims::find so the test exercises
 // the exact shim table and calling convention the runtime installs.
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <algorithm>
 #include <array>

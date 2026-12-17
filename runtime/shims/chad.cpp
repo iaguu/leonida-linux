@@ -19,7 +19,7 @@
 // ASSUMPTION: XDspCommand carries input/output buffers and a frame count. The shim copies
 // nothing and reports the command as completed immediately.
 
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cstdint>

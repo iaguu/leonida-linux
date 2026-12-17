@@ -21,7 +21,7 @@
 //     own time: a press that starts and ends between two reads still reaches the history for GetNextReading.
 //     Reading callbacks, aggregate devices, rumble and every other device still need SDL3. Controllers and the
 //     keyboard pad need SDL3 too.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <algorithm>
 #include <array>

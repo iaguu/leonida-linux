@@ -6,7 +6,7 @@
 // XDspConnectWithMaximumStreamLimit(buffer, u32, u32, max_streams, flags, handle**),
 // XDspActivate(handle, ...), XDspSubmitCommand(a, b), XDspDeactivate(handle, ...),
 // XDspDisconnect(handle).
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstdio>

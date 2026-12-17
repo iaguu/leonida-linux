@@ -6,7 +6,7 @@
 // the result; a process command's frame count taken from the Opus packet's table-of-contents byte (RFC 6716, section
 // 3.1) and clipped, with silence written; and the result event. The packets are hand-made TOC bytes, not audio.
 // chad.dll: XDspActivate hands out zeroed status and stream memory, and both disconnect.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstdio>

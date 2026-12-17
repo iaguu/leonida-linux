@@ -6,7 +6,7 @@
 // XApuConnect(out24*, out16*, handle**), XApuEnqueueCommand(handle, cmd*, 0),
 // XApuGetResultCount(handle, 0), XApuDequeueResult(handle, out*),
 // XApuDisconnect(handle).
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstdio>
