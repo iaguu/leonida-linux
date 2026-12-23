@@ -5657,4 +5657,23 @@ if(NOT WIN32)
   )
   target_include_directories(process_cmdline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
   target_link_libraries(process_cmdline_test PRIVATE Threads::Threads)
+
+  # Block 5B: com_shim.cpp + silent_audio.cpp (COM apartment tracking, in-process WASAPI/SpatialAudio silent endpoint)
+  add_executable(com_shim_test
+    test/com_shim_test.cpp
+    shims/com_shim.cpp
+    shims/silent_audio.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(com_shim_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(com_shim_test PRIVATE Threads::Threads)
+
+  add_executable(silent_audio_test
+    test/silent_audio_test.cpp
+    shims/com_shim.cpp
+    shims/silent_audio.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(silent_audio_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(silent_audio_test PRIVATE Threads::Threads)
 endif()

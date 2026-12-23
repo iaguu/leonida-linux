@@ -3,6 +3,7 @@
 // The host is a stand-in enumerator (with no endpoints, or with one), so no host audio device or sound server is ever
 // touched. The last case goes through the com_shim CoCreateInstance with LEONIDA_AUDIO=silent, which makes no host
 // enumerator for render questions.
+#ifdef _WIN32
 #include <windows.h>
 #include <objbase.h>
 #include <mmreg.h>
@@ -10,6 +11,9 @@
 #include <audioclient.h>
 #include <propsys.h>
 #include <spatialaudioclient.h>
+#else
+#include "win32_compat_com.h"
+#endif
 
 #include <cstdio>
 #include <cstring>

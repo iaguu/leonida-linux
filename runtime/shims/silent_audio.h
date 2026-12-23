@@ -10,9 +10,13 @@
 // Capture questions keep the host's answer.
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
 #include <objbase.h>
 #include <mmdeviceapi.h>
+#else
+#include "win32_compat_com.h"
+#endif
 
 #include <cstdint>
 

@@ -14,7 +14,7 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
   - `1 FAIL` on `llvmpipe` (`vk_texture_test`, texel offset limits)
 - **Python synthetic SPIR-V / CPU / swizzle tests:** `87 passed, 12 skipped, 47 subtests passed` (`pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py`).
 
-## Ported Shims Scorecard (`20 / 30` Win32 shims + `7` already portable = `27 / 37` Linux-ready)
+## Ported Shims Scorecard (`22 / 30` Win32 shims + `7` already portable = `29 / 37` Linux-ready)
 
 ### Already Portable (0 `<windows.h>` dependencies)
 - `d3d12_vulkan_device.cpp`, `d3d12_com.cpp`, `dxgi_com.cpp`, `d3d12_xs_pso_stream.cpp`, `d3d12_xs_rootsig.cpp`, `package_splash.cpp`, `xbox_present.cpp`
@@ -38,10 +38,12 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
 - [x] `runtime/shims/xgameruntime_offline.cpp` — `XGameEvent`, `XGameUi`, `XGameStreaming`, `XDisplay` (`LEONIDA_HDR`), `XUserDevice`, `XAccessibility`, `XLauncher` (`xgameruntime_offline_test`: **77 checks, 0 failures**)
 - [x] `runtime/shims/xgameruntime_gamesave.cpp` — atomic local `XGameSaveImpl` containers, blobs, backups & rollback with XDG save path fallback (`xgameruntime_gamesave_test`: **96 checks, 0 failures**)
 - [x] `runtime/shims/process.cpp` — POSIX `pthread`-backed threads, `sched_setaffinity`/`pthread_setaffinity_np`, `WaitForMultipleObjects`, `FindFirstFile*`, `CommandLineToArgvW`, env/temp helpers (`process_cmdline_test`: **PASS**)
+- [x] `runtime/shims/com_shim.cpp` — POSIX `pthread_key_t` TLS slots + per-thread COM apartment tracking (`com_shim_test`: **44 checks, 0 failures**)
+- [x] `runtime/shims/silent_audio.cpp` — in-process WASAPI `IMMDeviceEnumerator`/`IAudioClient3`/`ISpatialAudioClient2` silent endpoint via `win32_compat_com.h` (`silent_audio_test`: **135 checks, 0 failures**)
 
-### Remaining Backlog (`10` Win32 shims)
-1. **Host Audio, COM & SDL3 Input (`silent_audio.cpp`, `com_shim.cpp`, `gameinput.cpp`)**
-2. **Winsock2 Offline (`ws2_offline.cpp`)**
+### Remaining Backlog (`8` Win32 shims)
+1. **Winsock2 Offline (`ws2_offline.cpp`)**
+2. **Optional SDL3 Input (`gameinput.cpp`)** *(non-SDL `gameinput_no_sdl.cpp` already passes)*
 3. **VFS & DirectStorage (`file_system.cpp`, `dstorage.cpp`)**
 4. **Core OS / Memory / GPU Bridge (`xmem.cpp`, `d3d12_xs.cpp`, `d3d12_xs_device.cpp`, `xbox_bvh_builder.cpp`)**
 
@@ -49,7 +51,7 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
 
 ```bash
 cmake -S runtime -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
-cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test process_cmdline_test
+cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test process_cmdline_test com_shim_test silent_audio_test
 ./build-linux/root_signature_test
 ./build-linux/host_cpu_test
 ./build-linux/linux_shims_block1_test
@@ -68,4 +70,6 @@ LEONIDA_GAMERTAG=Tester42 ./build-linux/xgameruntime_user_test --expect-gamertag
 LEONIDA_HDR=1 ./build-linux/xgameruntime_offline_test
 ./build-linux/xgameruntime_gamesave_test
 ./build-linux/process_cmdline_test
+./build-linux/com_shim_test
+./build-linux/silent_audio_test
 ```

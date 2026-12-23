@@ -1,7 +1,11 @@
 // Tests for runtime/shims/com_shim.cpp through rt::shims::find.
+#ifdef _WIN32
 #include <windows.h>
 #include <objbase.h>
 #include <propidl.h>
+#else
+#include "win32_compat_com.h"
+#endif
 
 #include <cstdio>
 #include <cstring>

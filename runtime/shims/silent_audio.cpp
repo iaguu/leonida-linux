@@ -4,6 +4,7 @@
 // No function-local statics or thread_local here: like com_shim.cpp, this runs on threads the title made.
 #include "silent_audio.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <objbase.h>
 #include <mmreg.h>
@@ -12,6 +13,9 @@
 #include <propidl.h>
 #include <propsys.h>
 #include <spatialaudioclient.h>
+#else
+#include "win32_compat_com.h"
+#endif
 
 #include <algorithm>
 #include <cstdio>

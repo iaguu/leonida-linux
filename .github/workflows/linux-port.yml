@@ -46,6 +46,8 @@ jobs:
             xgameruntime_offline_test \
             xgameruntime_gamesave_test \
             process_cmdline_test \
+            com_shim_test \
+            silent_audio_test \
             vulkan13_features_test \
             vulkan_mesh_limits_test \
             spirv_stage_link_test \
@@ -81,6 +83,8 @@ jobs:
           LEONIDA_HDR=1 ./xgameruntime_offline_test
           ./xgameruntime_gamesave_test
           ./process_cmdline_test
+          ./com_shim_test
+          ./silent_audio_test
           ./vulkan13_features_test
           ./vulkan_mesh_limits_test
           ./spirv_stage_link_test

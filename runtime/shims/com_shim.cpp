@@ -8,9 +8,13 @@
 //
 // Per-thread guest COM depth and host init ownership are tracked via a TlsAlloc slot (constant-initialized via
 // InitOnceExecuteOnce with zero _Init_thread_header TLS guards or C++ thread_local destructors).
+#ifdef _WIN32
 #include <windows.h>
 #include <objbase.h>
 #include <propidl.h>
+#else
+#include "win32_compat_com.h"
+#endif
 
 #include <cstdint>
 #include <new>
