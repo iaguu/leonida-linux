@@ -3,7 +3,7 @@
 // arguments, limits and error codes follow the public GDK reference. Saves go to a temporary LEONIDA_SAVE_DIR; no
 // game data, nothing online.
 #include "test_temp_dir.h"
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdint>
 #include <cstdio>

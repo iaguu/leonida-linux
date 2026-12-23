@@ -18,7 +18,7 @@
 // it gives only its own exports, and FreeLibrary leaves it loaded. That holds for any name, ASCII or not, and for a
 // name with a directory only when it is the compat file itself; a DLL that Windows loaded from the folder as another
 // one's dependency counts too.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstdio>
 #include <deque>

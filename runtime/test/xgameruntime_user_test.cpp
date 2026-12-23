@@ -5,9 +5,13 @@
 //   xgameruntime_user_test                          the offline user, its handles, gamertag "Player"
 //   xgameruntime_user_test --expect-gamertag TAG    the same, run with LEONIDA_GAMERTAG=TAG
 #include "test_temp_dir.h"
-#include <windows.h>
+#include "win32_compat.h"
 
+#ifdef _WIN32
 #include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>

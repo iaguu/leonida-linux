@@ -7,24 +7,31 @@
 #else
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
+#include <filesystem>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <shared_mutex>
 #include <string>
+#include <strings.h>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
+#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/sysinfo.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -48,6 +55,7 @@ using PUCHAR = unsigned char*;
 using LONG = int32_t;
 using ULONG = uint32_t;
 using DWORD = uint32_t;
+using PDWORD = DWORD*;
 using LPDWORD = DWORD*;
 using LPBYTE = BYTE*;
 using PVOID = void*;
@@ -83,7 +91,9 @@ inline constexpr DWORD LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800u;
 
 inline constexpr LSTATUS ERROR_SUCCESS = 0;
 inline constexpr LSTATUS ERROR_FILE_NOT_FOUND = 2;
+inline constexpr LSTATUS ERROR_ACCESS_DENIED = 5;
 inline constexpr LSTATUS ERROR_INVALID_HANDLE = 6;
+inline constexpr LSTATUS ERROR_SHARING_VIOLATION = 32;
 inline constexpr LSTATUS ERROR_INVALID_PARAMETER = 87;
 inline constexpr LSTATUS ERROR_CALL_NOT_IMPLEMENTED = 120;
 inline constexpr LSTATUS ERROR_NOT_ENOUGH_MEMORY = 8;
@@ -181,8 +191,9 @@ inline int CompareStringOrdinal(LPCWSTR s1, int c1, LPCWSTR s2, int c2, BOOL ign
     return CSTR_EQUAL;
 }
 
-inline HMODULE LoadLibraryExW(LPCWSTR, void*, DWORD) { return nullptr; }
-inline void* GetProcAddress(HMODULE, LPCSTR) { return nullptr; }
+using FARPROC = intptr_t(WINAPI*)();
+inline HMODULE LoadLibraryExW(LPCWSTR, void*, DWORD) noexcept { return nullptr; }
+inline FARPROC GetProcAddress(HMODULE, LPCSTR) noexcept { return nullptr; }
 
 
 #ifndef _ReturnAddress
@@ -555,6 +566,10 @@ struct PosixEvent {
 struct HandleSlot {
     std::shared_ptr<PosixEvent> event;
     std::shared_ptr<std::atomic<DWORD>> thread_exit_code;
+    int fd = -1;
+    uint64_t dev = 0;
+    uint64_t ino = 0;
+    bool blocks_delete = false;
 };
 
 struct HandleTable {
@@ -684,6 +699,8 @@ inline BOOL CloseHandle(HANDLE h) noexcept {
         victim = *it;
         tbl.live.erase(it);
     }
+    if (!victim) return FALSE;
+    if (victim->fd >= 0) ::close(victim->fd);
     delete victim;
     return TRUE;
 }
@@ -750,6 +767,849 @@ inline BOOL GetExitCodeThread(HANDLE h, LPDWORD out_code) noexcept {
         code = (*it)->thread_exit_code;
     }
     *out_code = code->load(std::memory_order_acquire);
+    return TRUE;
+}
+
+// ---- SAL / STDAPI / CRT _s / Wide Env / FileTime / Module Loader helpers (Block 4) ------------------------------
+
+#ifndef _In_
+#define _In_
+#endif
+#ifndef _In_opt_
+#define _In_opt_
+#endif
+#ifndef _Inout_
+#define _Inout_
+#endif
+#ifndef _Inout_opt_
+#define _Inout_opt_
+#endif
+#ifndef _Out_
+#define _Out_
+#endif
+#ifndef _Out_opt_
+#define _Out_opt_
+#endif
+#ifndef _Out_writes_bytes_to_opt_
+#define _Out_writes_bytes_to_opt_(a, b)
+#endif
+#ifndef UNREFERENCED_PARAMETER
+#define UNREFERENCED_PARAMETER(x) ((void)(x))
+#endif
+#ifndef ARRAYSIZE
+#define ARRAYSIZE(a) (sizeof(a) / sizeof((a)[0]))
+#endif
+#ifndef _HRESULT_TYPEDEF_
+#define _HRESULT_TYPEDEF_(x) (static_cast<HRESULT>(x))
+#endif
+#ifndef STDAPI
+#define STDAPI extern "C" HRESULT __stdcall
+#endif
+#ifndef STDAPI_
+#define STDAPI_(type) extern "C" type __stdcall
+#endif
+
+using VOID = void;
+using errno_t = int;
+
+inline constexpr DWORD MAX_PATH = 260;
+inline constexpr UINT CP_ACP = 0;
+inline constexpr HRESULT E_PENDING = static_cast<HRESULT>(0x8000000Au);
+
+inline constexpr LSTATUS ERROR_PATH_NOT_FOUND = 3;
+inline constexpr LSTATUS ERROR_NOT_SUPPORTED = 50;
+inline constexpr LSTATUS ERROR_DISK_FULL = 112;
+inline constexpr LSTATUS ERROR_ALREADY_EXISTS = 183;
+inline constexpr LSTATUS ERROR_NO_TASK_QUEUE = 427;
+inline constexpr LSTATUS ERROR_NETWORK_UNREACHABLE = 1231;
+
+#ifndef E_NOT_SUFFICIENT_BUFFER
+#define E_NOT_SUFFICIENT_BUFFER HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)
+#endif
+
+inline constexpr DWORD LOAD_LIBRARY_AS_DATAFILE = 0x00000002u;
+inline constexpr DWORD LOAD_LIBRARY_AS_IMAGE_RESOURCE = 0x00000020u;
+inline constexpr DWORD LOAD_LIBRARY_AS_DATAFILE_EXCLUSIVE = 0x00000040u;
+
+#ifndef IS_INTRESOURCE
+#define IS_INTRESOURCE(r) ((reinterpret_cast<uintptr_t>(r) >> 16) == 0)
+#endif
+
+inline int _stricmp(const char* a, const char* b) { return ::strcasecmp(a, b); }
+inline int _strnicmp(const char* a, const char* b, size_t n) { return ::strncasecmp(a, b, n); }
+inline int _wcsnicmp(const wchar_t* a, const wchar_t* b, size_t n) { return ::wcsncasecmp(a, b, n); }
+inline int _dup(int fd) noexcept { return ::dup(fd); }
+inline int _dup2(int fd1, int fd2) noexcept { return ::dup2(fd1, fd2); }
+inline int _fileno(FILE* f) noexcept { return ::fileno(f); }
+inline int _close(int fd) noexcept { return ::close(fd); }
+
+inline UINT GetTempFileNameA(LPCSTR path_name, LPCSTR prefix, UINT unique, LPSTR out_name) noexcept {
+    if (!path_name || !out_name) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    std::string base(path_name);
+    for (char& c : base) if (c == '\\') c = '/';
+    if (!base.empty() && base.back() != '/') base.push_back('/');
+    char pre[4] = {'t', 'm', 'p', '\0'};
+    if (prefix) {
+        for (size_t i = 0; i < 3 && prefix[i]; ++i) pre[i] = prefix[i];
+    }
+    static std::atomic<uint32_t> s_seq{1};
+    for (uint32_t attempt = 0; attempt < 65535u; ++attempt) {
+        const uint16_t num = unique ? static_cast<uint16_t>(unique)
+                                    : static_cast<uint16_t>((s_seq.fetch_add(1, std::memory_order_relaxed) & 0xFFFFu) | 1u);
+        char leaf[32];
+        std::snprintf(leaf, sizeof(leaf), "%s%04X.tmp", pre, static_cast<unsigned>(num));
+        const std::string full = base + leaf;
+        if (full.size() >= MAX_PATH) {
+            SetLastError(ERROR_INSUFFICIENT_BUFFER);
+            return 0;
+        }
+        if (unique) {
+            std::memcpy(out_name, full.c_str(), full.size() + 1);
+            return num;
+        }
+        const int fd = ::open(full.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd >= 0) {
+            ::close(fd);
+            std::memcpy(out_name, full.c_str(), full.size() + 1);
+            return num;
+        }
+        if (errno != EEXIST) break;
+    }
+    SetLastError(ERROR_PATH_NOT_FOUND);
+    return 0;
+}
+
+inline LONG InterlockedIncrement(volatile LONG* v) noexcept {
+    return __atomic_add_fetch(v, 1, __ATOMIC_SEQ_CST);
+}
+inline LONG InterlockedDecrement(volatile LONG* v) noexcept {
+    return __atomic_sub_fetch(v, 1, __ATOMIC_SEQ_CST);
+}
+inline LONG InterlockedExchange(volatile LONG* v, LONG x) noexcept {
+    return __atomic_exchange_n(v, x, __ATOMIC_SEQ_CST);
+}
+inline LONG InterlockedCompareExchange(volatile LONG* dst, LONG exch, LONG comp) noexcept {
+    __atomic_compare_exchange_n(dst, &comp, exch, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return comp;
+}
+
+inline constexpr size_t _TRUNCATE = static_cast<size_t>(-1);
+
+inline errno_t strcpy_s(char* dst, size_t dst_sz, const char* src) noexcept {
+    if (!dst || dst_sz == 0) return EINVAL;
+    if (!src) {
+        dst[0] = '\0';
+        return EINVAL;
+    }
+    const size_t n = std::strlen(src);
+    if (n >= dst_sz) {
+        dst[0] = '\0';
+        return ERANGE;
+    }
+    std::memcpy(dst, src, n + 1);
+    return 0;
+}
+template <size_t N>
+inline errno_t strcpy_s(char (&dst)[N], const char* src) noexcept {
+    return strcpy_s(dst, N, src);
+}
+
+inline errno_t strncpy_s(char* dst, size_t dst_sz, const char* src, size_t count) noexcept {
+    if (!dst || dst_sz == 0) return EINVAL;
+    if (!src) {
+        dst[0] = '\0';
+        return EINVAL;
+    }
+    const size_t src_len = std::strlen(src);
+    if (count == _TRUNCATE) {
+        const size_t copy_n = src_len < (dst_sz - 1) ? src_len : (dst_sz - 1);
+        std::memcpy(dst, src, copy_n);
+        dst[copy_n] = '\0';
+        return src_len >= dst_sz ? 80 /* STRUNCATE */ : 0;
+    }
+    const size_t copy_n = src_len < count ? src_len : count;
+    if (copy_n >= dst_sz) {
+        dst[0] = '\0';
+        return ERANGE;
+    }
+    std::memcpy(dst, src, copy_n);
+    dst[copy_n] = '\0';
+    return 0;
+}
+template <size_t N>
+inline errno_t strncpy_s(char (&dst)[N], const char* src, size_t count) noexcept {
+    return strncpy_s(dst, N, src, count);
+}
+
+inline errno_t fopen_s(FILE** out, const char* path, const char* mode) noexcept {
+    if (!out) return EINVAL;
+    *out = nullptr;
+    if (!path || !mode) return EINVAL;
+    errno = 0;
+    *out = std::fopen(path, mode);
+    return *out ? 0 : (errno ? errno : EIO);
+}
+
+inline errno_t getenv_s(size_t* out_len, char* buf, size_t buf_sz, const char* name) noexcept {
+    if (!out_len || !name) return EINVAL;
+    if ((!buf && buf_sz > 0) || (buf && buf_sz == 0)) return EINVAL;
+    const char* val = std::getenv(name);
+    if (!val) {
+        *out_len = 0;
+        if (buf && buf_sz > 0) buf[0] = '\0';
+        return 0;
+    }
+    const size_t needed = std::strlen(val) + 1;
+    *out_len = needed;
+    if (!buf) return 0;
+    if (buf_sz < needed) {
+        buf[0] = '\0';
+        return ERANGE;
+    }
+    std::memcpy(buf, val, needed);
+    return 0;
+}
+template <size_t N>
+inline errno_t getenv_s(size_t* out_len, char (&buf)[N], const char* name) noexcept {
+    return getenv_s(out_len, buf, N, name);
+}
+
+inline int MultiByteToWideChar(UINT, DWORD, LPCSTR src, int src_len, LPWSTR dst, int dst_len) {
+    if (!src) return 0;
+    const size_t n = (src_len < 0) ? (std::strlen(src) + 1) : static_cast<size_t>(src_len);
+    std::wstring out;
+    out.reserve(n);
+    size_t i = 0;
+    while (i < n) {
+        const unsigned char b0 = static_cast<unsigned char>(src[i]);
+        if (b0 < 0x80u) {
+            out.push_back(static_cast<wchar_t>(b0));
+            ++i;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1 < n && (static_cast<unsigned char>(src[i + 1]) & 0xC0u) == 0x80u) {
+            const uint32_t cp = ((b0 & 0x1Fu) << 6) | (static_cast<unsigned char>(src[i + 1]) & 0x3Fu);
+            out.push_back(static_cast<wchar_t>(cp));
+            i += 2;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2 < n && (static_cast<unsigned char>(src[i + 1]) & 0xC0u) == 0x80u &&
+                   (static_cast<unsigned char>(src[i + 2]) & 0xC0u) == 0x80u) {
+            const uint32_t cp = ((b0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(src[i + 1]) & 0x3Fu) << 6) |
+                                (static_cast<unsigned char>(src[i + 2]) & 0x3Fu);
+            out.push_back(static_cast<wchar_t>(cp));
+            i += 3;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3 < n && (static_cast<unsigned char>(src[i + 1]) & 0xC0u) == 0x80u &&
+                   (static_cast<unsigned char>(src[i + 2]) & 0xC0u) == 0x80u &&
+                   (static_cast<unsigned char>(src[i + 3]) & 0xC0u) == 0x80u) {
+            const uint32_t cp = ((b0 & 0x07u) << 18) | ((static_cast<unsigned char>(src[i + 1]) & 0x3Fu) << 12) |
+                                ((static_cast<unsigned char>(src[i + 2]) & 0x3Fu) << 6) |
+                                (static_cast<unsigned char>(src[i + 3]) & 0x3Fu);
+            out.push_back(static_cast<wchar_t>(cp));
+            i += 4;
+        } else {
+            out.push_back(static_cast<wchar_t>(b0));
+            ++i;
+        }
+    }
+    if (!dst || dst_len == 0) return static_cast<int>(out.size());
+    if (static_cast<size_t>(dst_len) < out.size()) {
+        SetLastError(ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    std::memcpy(dst, out.data(), out.size() * sizeof(wchar_t));
+    return static_cast<int>(out.size());
+}
+
+namespace win32_compat_detail {
+inline std::string wide_to_utf8_str(LPCWSTR w) {
+    if (!w) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    if (bytes <= 1) return {};
+    std::string s(static_cast<size_t>(bytes - 1), '\0');
+    std::string tmp(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w, -1, tmp.data(), bytes, nullptr, nullptr);
+    s.assign(tmp.c_str());
+    return s;
+}
+}  // namespace win32_compat_detail
+
+inline DWORD GetEnvironmentVariableW(LPCWSTR name, LPWSTR buffer, DWORD size) {
+    if (!name) return 0;
+    const std::string key = win32_compat_detail::wide_to_utf8_str(name);
+    const char* val = std::getenv(key.c_str());
+    if (!val) {
+        SetLastError(203 /* ERROR_ENVVAR_NOT_FOUND */);
+        return 0;
+    }
+    const int wlen_with_nul = MultiByteToWideChar(CP_UTF8, 0, val, -1, nullptr, 0);
+    if (wlen_with_nul <= 0) return 0;
+    const DWORD chars = static_cast<DWORD>(wlen_with_nul - 1);
+    if (!buffer || size <= chars) return static_cast<DWORD>(wlen_with_nul);
+    MultiByteToWideChar(CP_UTF8, 0, val, -1, buffer, static_cast<int>(size));
+    return chars;
+}
+
+inline BOOL SetEnvironmentVariableW(LPCWSTR name, LPCWSTR value) noexcept {
+    if (!name || !*name) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const std::string key = win32_compat_detail::wide_to_utf8_str(name);
+    if (!value) return SetEnvironmentVariableA(key.c_str(), nullptr);
+    const std::string val = win32_compat_detail::wide_to_utf8_str(value);
+    return SetEnvironmentVariableA(key.c_str(), val.c_str());
+}
+
+inline BOOL SetEnvironmentVariableW(LPCWSTR name, LPCSTR value) noexcept {
+    if (!name || !*name) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const std::string key = win32_compat_detail::wide_to_utf8_str(name);
+    return SetEnvironmentVariableA(key.c_str(), value);
+}
+
+inline BOOL SetEnvironmentVariableW(LPCWSTR name, std::nullptr_t) noexcept {
+    return SetEnvironmentVariableW(name, static_cast<LPCWSTR>(nullptr));
+}
+
+inline errno_t wcscpy_s(wchar_t* dst, size_t dst_sz, const wchar_t* src) noexcept {
+    if (!dst || dst_sz == 0) return EINVAL;
+    if (!src) {
+        dst[0] = L'\0';
+        return EINVAL;
+    }
+    const size_t n = std::wcslen(src);
+    if (n >= dst_sz) {
+        dst[0] = L'\0';
+        return ERANGE;
+    }
+    std::memcpy(dst, src, (n + 1) * sizeof(wchar_t));
+    return 0;
+}
+template <size_t N>
+inline errno_t wcscpy_s(wchar_t (&dst)[N], const wchar_t* src) noexcept {
+    return wcscpy_s(dst, N, src);
+}
+
+struct MEMORYSTATUSEX {
+    DWORD dwLength;
+    DWORD dwMemoryLoad;
+    ULONGLONG ullTotalPhys;
+    ULONGLONG ullAvailPhys;
+    ULONGLONG ullTotalPageFile;
+    ULONGLONG ullAvailPageFile;
+    ULONGLONG ullTotalVirtual;
+    ULONGLONG ullAvailVirtual;
+    ULONGLONG ullAvailExtendedVirtual;
+};
+
+inline BOOL GlobalMemoryStatusEx(MEMORYSTATUSEX* ms) noexcept {
+    if (!ms || ms->dwLength != sizeof(MEMORYSTATUSEX)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    struct sysinfo si {};
+    if (::sysinfo(&si) != 0) return FALSE;
+    const ULONGLONG unit = si.mem_unit ? static_cast<ULONGLONG>(si.mem_unit) : 1ULL;
+    ms->ullTotalPhys = static_cast<ULONGLONG>(si.totalram) * unit;
+    ms->ullAvailPhys = static_cast<ULONGLONG>(si.freeram) * unit;
+    ms->ullTotalPageFile = ms->ullTotalPhys + static_cast<ULONGLONG>(si.totalswap) * unit;
+    ms->ullAvailPageFile = ms->ullAvailPhys + static_cast<ULONGLONG>(si.freeswap) * unit;
+    ms->ullTotalVirtual = 0x00007FFFFFFFFFFFULL;
+    ms->ullAvailVirtual = 0x00007FFFFFFFFFFFULL;
+    ms->ullAvailExtendedVirtual = 0;
+    ms->dwMemoryLoad = ms->ullTotalPhys ? static_cast<DWORD>(100ULL - (ms->ullAvailPhys * 100ULL / ms->ullTotalPhys)) : 0;
+    return TRUE;
+}
+
+inline constexpr int LOCALE_NAME_MAX_LENGTH = 85;
+
+inline int GetUserDefaultLocaleName(LPWSTR out_name, int cch_name) noexcept {
+    if (!out_name || cch_name <= 0) return 0;
+    const char* raw = std::getenv("LC_ALL");
+    if (!raw || !*raw) raw = std::getenv("LANG");
+    std::string tag = "en-US";
+    if (raw && *raw && std::strcmp(raw, "C") != 0 && std::strncmp(raw, "C.", 2) != 0 && std::strcmp(raw, "POSIX") != 0) {
+        std::string s(raw);
+        if (const auto dot = s.find('.'); dot != std::string::npos) s.erase(dot);
+        if (const auto at = s.find('@'); at != std::string::npos) s.erase(at);
+        for (char& c : s) {
+            if (c == '_') c = '-';
+        }
+        if (!s.empty()) tag = std::move(s);
+    }
+    return MultiByteToWideChar(CP_UTF8, 0, tag.c_str(), -1, out_name, cch_name);
+}
+
+inline BOOL CreateDirectoryA(LPCSTR path, LPSECURITY_ATTRIBUTES) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::string norm(path);
+    for (char& c : norm) {
+        if (c == '\\') c = '/';
+    }
+    if (::mkdir(norm.c_str(), 0775) == 0) return TRUE;
+    SetLastError(errno == EEXIST ? ERROR_ALREADY_EXISTS : ERROR_PATH_NOT_FOUND);
+    return FALSE;
+}
+
+inline BOOL CreateDirectoryW(LPCWSTR path, LPSECURITY_ATTRIBUTES sa) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return CreateDirectoryA(win32_compat_detail::wide_to_utf8_str(path).c_str(), sa);
+}
+
+inline BOOL RemoveDirectoryA(LPCSTR path) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::string norm(path);
+    for (char& c : norm) {
+        if (c == '\\') c = '/';
+    }
+    if (::rmdir(norm.c_str()) == 0) return TRUE;
+    SetLastError(ERROR_PATH_NOT_FOUND);
+    return FALSE;
+}
+
+inline BOOL RemoveDirectoryW(LPCWSTR path) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return RemoveDirectoryA(win32_compat_detail::wide_to_utf8_str(path).c_str());
+}
+
+inline BOOL DeleteFileA(LPCSTR path) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::string norm(path);
+    for (char& c : norm) {
+        if (c == '\\') c = '/';
+    }
+    struct stat st {};
+    if (::stat(norm.c_str(), &st) == 0) {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        for (auto* s : tbl.live) {
+            if (s->fd >= 0 && s->blocks_delete && s->dev == static_cast<uint64_t>(st.st_dev) &&
+                s->ino == static_cast<uint64_t>(st.st_ino)) {
+                SetLastError(ERROR_SHARING_VIOLATION);
+                return FALSE;
+            }
+        }
+    }
+    if (::unlink(norm.c_str()) == 0) return TRUE;
+    SetLastError(errno == ENOENT ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED);
+    return FALSE;
+}
+
+inline BOOL DeleteFileW(LPCWSTR path) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return DeleteFileA(win32_compat_detail::wide_to_utf8_str(path).c_str());
+}
+
+inline BOOL CopyFileA(LPCSTR from, LPCSTR to, BOOL fail_if_exists) noexcept {
+    if (!from || !to) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::string s_from(from), s_to(to);
+    for (char& c : s_from) if (c == '\\') c = '/';
+    for (char& c : s_to) if (c == '\\') c = '/';
+    std::error_code ec;
+    const auto opts = fail_if_exists ? std::filesystem::copy_options::none
+                                     : std::filesystem::copy_options::overwrite_existing;
+    if (std::filesystem::copy_file(s_from, s_to, opts, ec) && !ec) return TRUE;
+    SetLastError(ec == std::errc::file_exists ? ERROR_ALREADY_EXISTS : ERROR_FILE_NOT_FOUND);
+    return FALSE;
+}
+
+inline BOOL CopyFileW(LPCWSTR from, LPCWSTR to, BOOL fail_if_exists) noexcept {
+    if (!from || !to) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return CopyFileA(win32_compat_detail::wide_to_utf8_str(from).c_str(),
+                     win32_compat_detail::wide_to_utf8_str(to).c_str(), fail_if_exists);
+}
+
+inline BOOL CopyFileW(LPCSTR from, LPCSTR to, BOOL fail_if_exists) noexcept {
+    return CopyFileA(from, to, fail_if_exists);
+}
+
+inline constexpr DWORD MOVEFILE_REPLACE_EXISTING = 0x00000001u;
+inline constexpr DWORD MOVEFILE_COPY_ALLOWED = 0x00000002u;
+inline constexpr DWORD MOVEFILE_DELAY_UNTIL_REBOOT = 0x00000004u;
+inline constexpr DWORD MOVEFILE_WRITE_THROUGH = 0x00000008u;
+
+inline BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) noexcept {
+    if (!from || !to) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::string s_from(from), s_to(to);
+    for (char& c : s_from) if (c == '\\') c = '/';
+    for (char& c : s_to) if (c == '\\') c = '/';
+    {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        struct stat st_from {}, st_to {};
+        const bool has_from = (::stat(s_from.c_str(), &st_from) == 0);
+        const bool has_to = (::stat(s_to.c_str(), &st_to) == 0);
+        for (auto* s : tbl.live) {
+            if (s->fd < 0 || !s->blocks_delete) continue;
+            if ((has_from && s->dev == static_cast<uint64_t>(st_from.st_dev) &&
+                 s->ino == static_cast<uint64_t>(st_from.st_ino)) ||
+                (has_to && s->dev == static_cast<uint64_t>(st_to.st_dev) &&
+                 s->ino == static_cast<uint64_t>(st_to.st_ino))) {
+                SetLastError(ERROR_SHARING_VIOLATION);
+                return FALSE;
+            }
+        }
+    }
+    if (!(flags & MOVEFILE_REPLACE_EXISTING)) {
+        struct stat st {};
+        if (::stat(s_to.c_str(), &st) == 0) {
+            SetLastError(ERROR_ALREADY_EXISTS);
+            return FALSE;
+        }
+    }
+    if (::rename(s_from.c_str(), s_to.c_str()) == 0) return TRUE;
+    if (errno == EXDEV && (flags & MOVEFILE_COPY_ALLOWED)) {
+        if (CopyFileA(s_from.c_str(), s_to.c_str(), (flags & MOVEFILE_REPLACE_EXISTING) ? FALSE : TRUE)) {
+            ::unlink(s_from.c_str());
+            return TRUE;
+        }
+    }
+    SetLastError(errno == ENOENT ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED);
+    return FALSE;
+}
+
+inline BOOL MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags) noexcept {
+    if (!from || !to) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return MoveFileExA(win32_compat_detail::wide_to_utf8_str(from).c_str(),
+                       win32_compat_detail::wide_to_utf8_str(to).c_str(), flags);
+}
+
+inline BOOL MoveFileExW(LPCSTR from, LPCSTR to, DWORD flags) noexcept {
+    return MoveFileExA(from, to, flags);
+}
+
+inline constexpr ULONG POWER_REQUEST_CONTEXT_VERSION = 0;
+inline constexpr DWORD POWER_REQUEST_CONTEXT_SIMPLE_STRING = 0x00000001u;
+
+struct REASON_CONTEXT {
+    ULONG Version;
+    DWORD Flags;
+    union {
+        LPWSTR SimpleReasonString;
+    } Reason;
+};
+
+enum POWER_REQUEST_TYPE {
+    PowerRequestDisplayRequired = 0,
+    PowerRequestSystemRequired = 1,
+    PowerRequestAwayModeRequired = 2,
+    PowerRequestExecutionRequired = 3,
+};
+
+inline HANDLE PowerCreateRequest(REASON_CONTEXT* ctx) noexcept {
+    if (!ctx) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    return h ? h : INVALID_HANDLE_VALUE;
+}
+
+inline BOOL PowerSetRequest(HANDLE h, POWER_REQUEST_TYPE) noexcept {
+    if (!win32_compat_detail::lookup_event(h)) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+inline BOOL PowerClearRequest(HANDLE h, POWER_REQUEST_TYPE) noexcept {
+    if (!win32_compat_detail::lookup_event(h)) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+// ---- Basic CreateFile / ReadFile / WriteFile (with in-process FILE_SHARE_DELETE enforcement) --------------------
+
+inline constexpr DWORD GENERIC_READ = 0x80000000u;
+inline constexpr DWORD GENERIC_WRITE = 0x40000000u;
+inline constexpr DWORD FILE_SHARE_READ = 0x00000001u;
+inline constexpr DWORD FILE_SHARE_WRITE = 0x00000002u;
+inline constexpr DWORD FILE_SHARE_DELETE = 0x00000004u;
+
+inline constexpr DWORD CREATE_NEW = 1;
+inline constexpr DWORD CREATE_ALWAYS = 2;
+inline constexpr DWORD OPEN_EXISTING = 3;
+inline constexpr DWORD OPEN_ALWAYS = 4;
+inline constexpr DWORD TRUNCATE_EXISTING = 5;
+
+using LPOVERLAPPED = void*;
+
+inline HANDLE CreateFileA(LPCSTR path, DWORD access, DWORD share_mode, LPSECURITY_ATTRIBUTES, DWORD disposition, DWORD,
+                          HANDLE) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    std::string norm(path);
+    for (char& c : norm) if (c == '\\') c = '/';
+
+    int flags = 0;
+    const bool r = (access & GENERIC_READ) != 0;
+    const bool w = (access & GENERIC_WRITE) != 0;
+    if (r && w) flags = O_RDWR;
+    else if (w) flags = O_WRONLY;
+    else flags = O_RDONLY;
+
+    switch (disposition) {
+        case CREATE_NEW: flags |= O_CREAT | O_EXCL; break;
+        case CREATE_ALWAYS: flags |= O_CREAT | O_TRUNC; break;
+        case OPEN_EXISTING: break;
+        case OPEN_ALWAYS: flags |= O_CREAT; break;
+        case TRUNCATE_EXISTING: flags |= O_TRUNC; break;
+        default:
+            SetLastError(ERROR_INVALID_PARAMETER);
+            return INVALID_HANDLE_VALUE;
+    }
+
+    errno = 0;
+    const int fd = ::open(norm.c_str(), flags, 0664);
+    if (fd < 0) {
+        SetLastError(errno == EEXIST ? ERROR_ALREADY_EXISTS
+                                     : (errno == ENOENT ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED));
+        return INVALID_HANDLE_VALUE;
+    }
+
+    struct stat st {};
+    ::fstat(fd, &st);
+    auto* slot = new (std::nothrow) win32_compat_detail::HandleSlot{
+        nullptr, nullptr, fd, static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino),
+        (share_mode & FILE_SHARE_DELETE) == 0};
+    if (!slot) {
+        ::close(fd);
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return INVALID_HANDLE_VALUE;
+    }
+    auto& tbl = win32_compat_detail::handle_table();
+    std::lock_guard<std::mutex> lock(tbl.mu);
+    tbl.live.insert(slot);
+    return slot;
+}
+
+inline HANDLE CreateFileW(LPCWSTR path, DWORD access, DWORD share_mode, LPSECURITY_ATTRIBUTES sa, DWORD disposition,
+                          DWORD flags_attrs, HANDLE tmpl) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    return CreateFileA(win32_compat_detail::wide_to_utf8_str(path).c_str(), access, share_mode, sa, disposition,
+                       flags_attrs, tmpl);
+}
+
+inline HANDLE CreateFileW(LPCSTR path, DWORD access, DWORD share_mode, LPSECURITY_ATTRIBUTES sa, DWORD disposition,
+                          DWORD flags_attrs, HANDLE tmpl) noexcept {
+    return CreateFileA(path, access, share_mode, sa, disposition, flags_attrs, tmpl);
+}
+
+inline BOOL ReadFile(HANDLE h, LPVOID buf, DWORD to_read, LPDWORD out_read, LPOVERLAPPED) noexcept {
+    if (out_read) *out_read = 0;
+    if (!h || h == INVALID_HANDLE_VALUE || (!buf && to_read > 0)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    int fd = -1;
+    {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        auto* slot = static_cast<win32_compat_detail::HandleSlot*>(h);
+        if (tbl.live.find(slot) == tbl.live.end() || slot->fd < 0) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return FALSE;
+        }
+        fd = slot->fd;
+    }
+    const ssize_t n = ::read(fd, buf, to_read);
+    if (n < 0) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    if (out_read) *out_read = static_cast<DWORD>(n);
+    return TRUE;
+}
+
+inline BOOL WriteFile(HANDLE h, LPCVOID buf, DWORD to_write, LPDWORD out_written, LPOVERLAPPED) noexcept {
+    if (out_written) *out_written = 0;
+    if (!h || h == INVALID_HANDLE_VALUE || (!buf && to_write > 0)) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    int fd = -1;
+    {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        auto* slot = static_cast<win32_compat_detail::HandleSlot*>(h);
+        if (tbl.live.find(slot) == tbl.live.end() || slot->fd < 0) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return FALSE;
+        }
+        fd = slot->fd;
+    }
+    const ssize_t n = ::write(fd, buf, to_write);
+    if (n < 0) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    if (out_written) *out_written = static_cast<DWORD>(n);
+    return TRUE;
+}
+
+inline FILE* _wfopen(const wchar_t* path, const wchar_t* mode) {
+    if (!path || !mode) return nullptr;
+    std::string p = win32_compat_detail::wide_to_utf8_str(path);
+    for (char& c : p) {
+        if (c == '\\') c = '/';
+    }
+    const std::string m = win32_compat_detail::wide_to_utf8_str(mode);
+    return std::fopen(p.c_str(), m.c_str());
+}
+
+struct FILETIME {
+    DWORD dwLowDateTime;
+    DWORD dwHighDateTime;
+};
+
+inline void GetSystemTimePreciseAsFileTime(FILETIME* ft) noexcept {
+    if (!ft) return;
+    struct timespec ts {};
+    ::clock_gettime(CLOCK_REALTIME, &ts);
+    const uint64_t ticks =
+        116444736000000000ULL + static_cast<uint64_t>(ts.tv_sec) * 10000000ULL + static_cast<uint64_t>(ts.tv_nsec) / 100ULL;
+    ft->dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFFULL);
+    ft->dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+}
+
+inline BOOL GetProcessTimes(HANDLE, FILETIME* creation, FILETIME* exit_time, FILETIME* kernel, FILETIME* user) noexcept {
+    if (!creation || !exit_time || !kernel || !user) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    static const FILETIME s_start = [] {
+        FILETIME ft{};
+        GetSystemTimePreciseAsFileTime(&ft);
+        return ft;
+    }();
+    *creation = s_start;
+    *exit_time = {0, 0};
+    *kernel = {0, 0};
+    *user = {0, 0};
+    return TRUE;
+}
+
+enum GET_FILEEX_INFO_LEVELS {
+    GetFileExInfoStandard = 0,
+};
+
+struct WIN32_FILE_ATTRIBUTE_DATA {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+};
+
+inline constexpr DWORD FILE_ATTRIBUTE_DIRECTORY = 0x10u;
+inline constexpr DWORD FILE_ATTRIBUTE_NORMAL = 0x80u;
+
+inline BOOL GetFileAttributesExA(LPCSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID info) noexcept {
+    if (!path || level != GetFileExInfoStandard || !info) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    struct stat st {};
+    if (::stat(path, &st) != 0) {
+        SetLastError(errno == ENOENT ? ERROR_FILE_NOT_FOUND : ERROR_PATH_NOT_FOUND);
+        return FALSE;
+    }
+    auto* out = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info);
+    std::memset(out, 0, sizeof(*out));
+    out->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+    const uint64_t mtime_ticks = 116444736000000000ULL + static_cast<uint64_t>(st.st_mtime) * 10000000ULL;
+    out->ftLastWriteTime.dwLowDateTime = static_cast<DWORD>(mtime_ticks & 0xFFFFFFFFULL);
+    out->ftLastWriteTime.dwHighDateTime = static_cast<DWORD>(mtime_ticks >> 32);
+    out->ftCreationTime = out->ftLastWriteTime;
+    out->ftLastAccessTime = out->ftLastWriteTime;
+    const uint64_t sz = static_cast<uint64_t>(st.st_size);
+    out->nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFULL);
+    out->nFileSizeHigh = static_cast<DWORD>(sz >> 32);
+    return TRUE;
+}
+
+inline BOOL GetFileAttributesExW(LPCWSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID info) noexcept {
+    if (!path) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const std::string utf8 = win32_compat_detail::wide_to_utf8_str(path);
+    return GetFileAttributesExA(utf8.c_str(), level, info);
+}
+
+inline BOOL GetFileAttributesExW(LPCSTR path, GET_FILEEX_INFO_LEVELS level, LPVOID info) noexcept {
+    return GetFileAttributesExA(path, level, info);
+}
+
+inline HMODULE LoadLibraryA(LPCSTR) noexcept { SetLastError(ERROR_FILE_NOT_FOUND); return nullptr; }
+inline HMODULE LoadLibraryW(LPCWSTR) noexcept { SetLastError(ERROR_FILE_NOT_FOUND); return nullptr; }
+inline HMODULE LoadLibraryExA(LPCSTR, HANDLE, DWORD) noexcept { SetLastError(ERROR_FILE_NOT_FOUND); return nullptr; }
+inline HMODULE GetModuleHandleA(LPCSTR) noexcept { SetLastError(ERROR_FILE_NOT_FOUND); return nullptr; }
+inline HMODULE GetModuleHandleW(LPCWSTR) noexcept { SetLastError(ERROR_FILE_NOT_FOUND); return nullptr; }
+inline DWORD GetModuleFileNameW(HMODULE, LPWSTR, DWORD) noexcept { return 0; }
+inline BOOL FreeLibrary(HMODULE) noexcept { return FALSE; }
+inline BOOL DisableThreadLibraryCalls(HMODULE) noexcept { return TRUE; }
+
+inline BOOL VirtualProtect(LPVOID addr, SIZE_T size, DWORD new_protect, PDWORD old_protect) noexcept {
+    if (!addr || size == 0 || !old_protect) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    *old_protect = PAGE_READWRITE;
+    const uintptr_t page = static_cast<uintptr_t>(::sysconf(_SC_PAGESIZE));
+    const uintptr_t base = reinterpret_cast<uintptr_t>(addr) & ~(page - 1);
+    const size_t span = ((reinterpret_cast<uintptr_t>(addr) + size + page - 1) & ~(page - 1)) - base;
+    return ::mprotect(reinterpret_cast<void*>(base), span, win32_compat_detail::page_prot_to_mmap(new_protect)) == 0
+               ? TRUE
+               : FALSE;
+}
+
+inline BOOL FlushInstructionCache(HANDLE, LPCVOID addr, SIZE_T size) noexcept {
+    if (addr && size > 0) {
+        auto* begin = const_cast<char*>(static_cast<const char*>(addr));
+        __builtin___clear_cache(begin, begin + size);
+    }
     return TRUE;
 }
 

@@ -14,12 +14,12 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
   - `1 FAIL` on `llvmpipe` (`vk_texture_test`, texel offset limits)
 - **Python synthetic SPIR-V / CPU / swizzle tests:** `87 passed, 12 skipped, 47 subtests passed` (`pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py`).
 
-## Ported Shims Scorecard (`13 / 30` Win32 shims + `7` already portable = `20 / 37` Linux-ready)
+## Ported Shims Scorecard (`19 / 30` Win32 shims + `7` already portable = `26 / 37` Linux-ready)
 
 ### Already Portable (0 `<windows.h>` dependencies)
 - `d3d12_vulkan_device.cpp`, `d3d12_com.cpp`, `dxgi_com.cpp`, `d3d12_xs_pso_stream.cpp`, `d3d12_xs_rootsig.cpp`, `package_splash.cpp`, `xbox_present.cpp`
 
-### Ported to Linux on `linux-port` (via `runtime/shims/win32_compat.h` + portable `startup_trace.h`)
+### Ported to Linux on `linux-port` (via `runtime/shims/win32_compat.h` + portable `startup_trace.h` + POSIX `gta6rt_xtaskqueue`)
 - [x] `runtime/shims/bcrypt_rng.cpp` — backed by Linux `getrandom()` (`<sys/random.h>`)
 - [x] `runtime/shims/console_identity.h` + `console_registry.{h,cpp}` — `ConsoleMode` (`0x64` Series X / `0x60` Series S)
 - [x] `runtime/shims/appnotify.cpp` — PSM constrained notifications + WER console path normalization/traversal guard
@@ -31,19 +31,24 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
 - [x] `runtime/shims/xapu_queue.cpp` + `xapu_chad.cpp` — Xbox Series APU Opus packet/result queue & DSP queue (`xapu_chad_test`: **70 checks, 0 failures**)
 - [x] `runtime/shims/xapu.cpp` + `chad.cpp` — legacy boot-stack APU/DSP shims (`xapu_test`: **18 checks, 0 failures**; `chad_test`: **12 checks, 0 failures**)
 - [x] `runtime/shims/gameinput_no_sdl.cpp` + `gameinput_abi.h` — GameInput v0 COM ABI & scripted Xbox One pad with POSIX Event/Dispatcher/Threads (`gameinput_no_sdl_test` + `--input-script`: **66 checks, 0 failures**)
+- [x] `runtime/shims/library_loader.cpp` — `LoadLibrary*` / `GetModuleHandle*` / `GetProcAddress` / `FreeLibrary` pseudo-handle shim routing (`xgameruntime_test` run-time load & late `atexit` teardown)
+- [x] `runtime/shims/xgameruntime.cpp` + `shims/xtaskqueue/{ThreadPool,WaitTimer}_posix.cpp` — offline Xbox Game Runtime, `XTaskQueue`/`XAsync` POSIX backend, `XPackage`, `XSystem`, `XPersistentLocalStorage` (`xgameruntime_test`: **189 checks, 0 failures**)
+- [x] `runtime/shims/xgameruntime_user.cpp` — offline signed-in `XUserImpl` & `LEONIDA_GAMERTAG` (`xgameruntime_user_test`: **46 checks, 0 failures**)
+- [x] `runtime/shims/xgameruntime_store.cpp` — offline `XStoreImpl` game/package license (`xgameruntime_store_test`: **29 checks, 0 failures**)
+- [x] `runtime/shims/xgameruntime_offline.cpp` — `XGameEvent`, `XGameUi`, `XGameStreaming`, `XDisplay` (`LEONIDA_HDR`), `XUserDevice`, `XAccessibility`, `XLauncher` (`xgameruntime_offline_test`: **77 checks, 0 failures**)
+- [x] `runtime/shims/xgameruntime_gamesave.cpp` — atomic local `XGameSaveImpl` containers, blobs, backups & rollback with XDG save path fallback (`xgameruntime_gamesave_test`: **96 checks, 0 failures**)
 
-### Remaining Backlog (`17` Win32 shims)
-1. **Xbox Services Offline (`xgameruntime*.cpp`, 5 files + `third_party/xtaskqueue` POSIX backend)**
-2. **VFS & DirectStorage (`file_system.cpp`, `dstorage.cpp`)**
-3. **Host Audio & SDL3 Input (`silent_audio.cpp`, `com_shim.cpp`, `gameinput.cpp`)**
-4. **Winsock2 Offline (`ws2_offline.cpp`)**
-5. **Core OS / Memory / GPU Bridge (`xmem.cpp`, `d3d12_xs.cpp`, `d3d12_xs_device.cpp`, `process.cpp`, `library_loader.cpp`, `xbox_bvh_builder.cpp`)**
+### Remaining Backlog (`11` Win32 shims)
+1. **VFS & DirectStorage (`file_system.cpp`, `dstorage.cpp`)**
+2. **Host Audio, COM & SDL3 Input (`silent_audio.cpp`, `com_shim.cpp`, `gameinput.cpp`)**
+3. **Winsock2 Offline (`ws2_offline.cpp`)**
+4. **Core OS / Memory / GPU Bridge (`xmem.cpp`, `d3d12_xs.cpp`, `d3d12_xs_device.cpp`, `process.cpp`, `xbox_bvh_builder.cpp`)**
 
 ## Quick Local Run (Linux)
 
 ```bash
 cmake -S runtime -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
-cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test
+cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test
 ./build-linux/root_signature_test
 ./build-linux/host_cpu_test
 ./build-linux/linux_shims_block1_test
@@ -54,4 +59,11 @@ cmake --build build-linux --target root_signature_test host_cpu_test linux_shims
 ./build-linux/chad_test
 ./build-linux/gameinput_no_sdl_test
 LEONIDA_INPUT_SCRIPT="0.5:a:0.2" ./build-linux/gameinput_no_sdl_test --input-script
+./build-linux/xgameruntime_test
+./build-linux/xgameruntime_user_test
+LEONIDA_GAMERTAG=Tester42 ./build-linux/xgameruntime_user_test --expect-gamertag Tester42
+./build-linux/xgameruntime_store_test
+./build-linux/xgameruntime_offline_test
+LEONIDA_HDR=1 ./build-linux/xgameruntime_offline_test
+./build-linux/xgameruntime_gamesave_test
 ```

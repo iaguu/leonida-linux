@@ -5613,4 +5613,39 @@ if(NOT WIN32)
   )
   target_include_directories(gameinput_no_sdl_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
   target_link_libraries(gameinput_no_sdl_test PRIVATE Threads::Threads)
+
+  # Block 4: POSIX XTaskQueue/XAsync + library_loader + all 5 xgameruntime shims & upstream test suites
+  set(XTASKQUEUE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party/xtaskqueue)
+  add_library(gta6rt_xtaskqueue STATIC
+    ${XTASKQUEUE_DIR}/Source/Task/TaskQueue.cpp
+    ${XTASKQUEUE_DIR}/Source/Task/AsyncLib.cpp
+    shims/xtaskqueue/ThreadPool_posix.cpp
+    shims/xtaskqueue/WaitTimer_posix.cpp
+  )
+  target_include_directories(gta6rt_xtaskqueue
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims/xtaskqueue ${XTASKQUEUE_DIR}/Source/Task ${XTASKQUEUE_DIR}/Source/Common
+    PUBLIC ${XTASKQUEUE_DIR}/Include
+  )
+  target_link_libraries(gta6rt_xtaskqueue PUBLIC Threads::Threads)
+
+  add_library(gta6rt_xgr_objs OBJECT
+    shims/xgameruntime.cpp
+    shims/xgameruntime_user.cpp
+    shims/xgameruntime_gamesave.cpp
+    shims/xgameruntime_store.cpp
+    shims/xgameruntime_offline.cpp
+    shims/library_loader.cpp
+    shims/registry.cpp
+    shims/fs_roots_linux.cpp
+  )
+  target_include_directories(gta6rt_xgr_objs PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims ${XTASKQUEUE_DIR}/Include)
+
+  foreach(_xgr_t xgameruntime_test xgameruntime_user_test xgameruntime_gamesave_test xgameruntime_store_test xgameruntime_offline_test)
+    add_executable(${_xgr_t}
+      test/${_xgr_t}.cpp
+      $<TARGET_OBJECTS:gta6rt_xgr_objs>
+    )
+    target_include_directories(${_xgr_t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+    target_link_libraries(${_xgr_t} PRIVATE gta6rt_xtaskqueue Threads::Threads)
+  endforeach()
 endif()

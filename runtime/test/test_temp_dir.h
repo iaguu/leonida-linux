@@ -38,7 +38,7 @@ inline std::filesystem::path temp_dir() {
 #endif
     std::error_code ec;
     auto dir = std::filesystem::temp_directory_path(ec);
-    return ec ? std::filesystem::path(".") / "" : dir;
+    return ec ? std::filesystem::path(".") / "" : (dir / "");
 }
 
 // <temp>/<name>_<pid>: a folder no other running process uses.

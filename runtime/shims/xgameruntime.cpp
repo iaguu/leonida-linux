@@ -11,7 +11,7 @@
 // import xgameruntime.dll. Its 161 runtime thunks are linked into the image and reach the classes through
 // QueryApiImpl, as libHttpClient.GDK.dll's do, so "xgameruntime.dll" below is the only module name needed. The name
 // occurs in the image as a UTF-16 string, which would be a run-time load.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <algorithm>
 #include <atomic>
@@ -526,7 +526,7 @@ uint64_t folder_bytes(const std::filesystem::path& dir) {
 HRESULT STDMETHODCALLTYPE pls_get_path_size(void*, size_t* path_size) {
     if (!path_size) return E_POINTER;
     *path_size = 0;
-    const std::string path = utf8_of(persistent_storage_dir().native());
+    const std::string path = utf8_of(persistent_storage_dir().wstring());
     if (path.empty()) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     *path_size = path.size() + 1;  // with the terminating NUL
     return S_OK;
@@ -535,7 +535,7 @@ HRESULT STDMETHODCALLTYPE pls_get_path_size(void*, size_t* path_size) {
 HRESULT STDMETHODCALLTYPE pls_get_path(void*, size_t path_size, char* path, size_t* path_used) {
     if (path_used) *path_used = 0;
     if (!path) return E_POINTER;
-    const std::string folder = utf8_of(persistent_storage_dir().native());
+    const std::string folder = utf8_of(persistent_storage_dir().wstring());
     if (folder.empty()) return HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
     if (path_size < folder.size() + 1) {
         // A short buffer is left untouched but learns the size it needs: the path with its NUL, as slot 3 reports.

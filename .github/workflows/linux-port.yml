@@ -40,6 +40,11 @@ jobs:
             xapu_test \
             chad_test \
             gameinput_no_sdl_test \
+            xgameruntime_test \
+            xgameruntime_user_test \
+            xgameruntime_store_test \
+            xgameruntime_offline_test \
+            xgameruntime_gamesave_test \
             vulkan13_features_test \
             vulkan_mesh_limits_test \
             spirv_stage_link_test \
@@ -67,6 +72,13 @@ jobs:
           ./chad_test
           ./gameinput_no_sdl_test
           LEONIDA_INPUT_SCRIPT="0.5:a:0.2" ./gameinput_no_sdl_test --input-script
+          ./xgameruntime_test
+          ./xgameruntime_user_test
+          LEONIDA_GAMERTAG=Tester42 ./xgameruntime_user_test --expect-gamertag Tester42
+          ./xgameruntime_store_test
+          ./xgameruntime_offline_test
+          LEONIDA_HDR=1 ./xgameruntime_offline_test
+          ./xgameruntime_gamesave_test
           ./vulkan13_features_test
           ./vulkan_mesh_limits_test
           ./spirv_stage_link_test

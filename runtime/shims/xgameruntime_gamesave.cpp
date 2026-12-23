@@ -23,7 +23,7 @@
 // a blob name is at most 256 bytes (GS_MAX_BLOB_NAME_SIZE is not on the public pages); GetContainerInfo of a
 // container that does not exist returns S_OK without calling the callback; ReadBlobData with blobNames = nullptr
 // reads every blob of the container. syncOnDemand is accepted and ignored: nothing syncs offline.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <algorithm>
 #include <atomic>
@@ -175,6 +175,10 @@ fs::path save_root() {
     if (n > 0 && n < std::size(buffer)) return fs::path(buffer);
     n = GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, static_cast<DWORD>(std::size(buffer)));
     if (n > 0 && n < std::size(buffer)) return fs::path(buffer) / L"Leonida" / L"saves";
+#ifndef _WIN32
+    if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) return fs::path(xdg) / "Leonida" / "saves";
+    if (const char* home = std::getenv("HOME"); home && *home) return fs::path(home) / ".local" / "share" / "Leonida" / "saves";
+#endif
     return {};
 }
 

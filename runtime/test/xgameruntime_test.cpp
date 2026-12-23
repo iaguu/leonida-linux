@@ -6,7 +6,7 @@
 // the process queue, drive a custom XAsyncBegin provider to a result, then uninitialize. No game data; nothing
 // online.
 #include "test_temp_dir.h"
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cstdint>
@@ -243,7 +243,12 @@ void check_measured_classes(QueryFn query, XSystemAnalyticsInfo (*named_analytic
     void* a = ask(query, analytics_cls, analytics_cls);
     check(a != nullptr, "QueryApiImpl hands out XSystemAnalyticsImpl for its class id");
     if (a) {
+#ifdef _WIN32
         const XSystemAnalyticsInfo via_slot = static_cast<AnalyticsView*>(a)->GetAnalyticsInfo();
+#else
+        XSystemAnalyticsInfo via_slot{};
+        method<XSystemAnalyticsInfo*(STDMETHODCALLTYPE*)(void*, XSystemAnalyticsInfo*)>(a, 3)(a, &via_slot);
+#endif
         const XSystemAnalyticsInfo named = named_analytics();
         check(std::memcmp(&via_slot, &named, sizeof named) == 0 && std::strcmp(via_slot.family, "Xbox") == 0,
               "slot 3 (XSystemGetAnalyticsInfo) returns the named export's struct by value");
@@ -634,6 +639,7 @@ void check_run_time_load() {
                   reinterpret_cast<PromptResult>(slot(pls, 7))(pls, &too_big) == HRESULT_FROM_WIN32(ERROR_DISK_FULL),
               "slots 6/7: a prompt for more than the quota fails with ERROR_DISK_FULL");
 
+#ifdef _WIN32
         {
             using CreateFileWFn = HANDLE(WINAPI*)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
             using FindFirstFn = HANDLE(WINAPI*)(LPCWSTR, LPWIN32_FIND_DATAW);
@@ -676,6 +682,7 @@ void check_run_time_load() {
                       std::filesystem::file_size(folder / L"cache.bin", size_ec) == 1024,
                   "deleting the GAME: name leaves the storage file alone");
         }
+#endif
 
         void* handle = reinterpret_cast<void*>(1);
         check(reinterpret_cast<Mount>(slot(pls, 8))(pls, "pkg", &handle) == E_NOTIMPL && handle == nullptr,
@@ -774,7 +781,7 @@ void check_run_time_load() {
         std::memset(locale, 'z', sizeof(locale));
         check(reinterpret_cast<Locale>(slot(pk, 11))(pk, 1, locale) == S_OK && locale[0] == '\0',
               "slot 11 without declared locales: S_OK and an empty string in a one-byte buffer");
-        if (FILE* f = std::fopen((game + "\\MicrosoftGame.Config").c_str(), "wb")) {
+        if (FILE* f = std::fopen((game + "/MicrosoftGame.Config").c_str(), "wb")) {
             std::fputs("<Game><Resources><Resource Language=\"zz-ZZ\"/><Resource Language='xx-YY'/></Resources></Game>",
                        f);
             std::fclose(f);
@@ -785,7 +792,7 @@ void check_run_time_load() {
               "slot 11 gives one of the package's declared locales, not the host's; a short buffer is refused");
         // Only ww-WW is declared: the commented-out entries, <ResourceGroup> and DefaultLanguage are not, and the real
         // entry has whitespace around '=' (valid XML). With one declared locale the answer is that one on any host.
-        if (FILE* f = std::fopen((game + "\\MicrosoftGame.Config").c_str(), "wb")) {
+        if (FILE* f = std::fopen((game + "/MicrosoftGame.Config").c_str(), "wb")) {
             std::fputs("<Game><!-- <Resource Language=\"fr-FR\"/> --><Resources>\r\n"
                        "  <ResourceGroup Language=\"aa-AA\"/>\r\n"
                        "  <Resource Id=\"one\" DefaultLanguage='bb-BB' Language = \"ww-WW\" />\r\n"
@@ -797,17 +804,17 @@ void check_run_time_load() {
         check(reinterpret_cast<Locale>(slot(pk, 11))(pk, sizeof(locale), locale) == S_OK &&
                   std::strcmp(locale, "ww-WW") == 0,
               "slot 11 skips commented-out resources, other elements and attributes, and allows spaces around '='");
-        DeleteFileA((game + "\\MicrosoftGame.Config").c_str());
+        DeleteFileA((game + "/MicrosoftGame.Config").c_str());
         RemoveDirectoryA(game.c_str());
         SetEnvironmentVariableA("LEONIDA_GAME_DIR", nullptr);
         {
             // A game folder outside every ANSI code page (U+16A0, a runic letter) reaches MicrosoftGame.Config intact.
             wchar_t wtmp[MAX_PATH] = {};
-            wcscpy_s(wtmp, testfiles::temp_dir().c_str());
+            wcscpy_s(wtmp, testfiles::temp_dir().wstring().c_str());
             const std::wstring wide = std::wstring(wtmp) + L"leonida_xpackage_\u16a0ocale";
             CreateDirectoryW(wide.c_str(), nullptr);
             SetEnvironmentVariableW(L"LEONIDA_GAME_DIR", wide.c_str());
-            const std::wstring wconfig = wide + L"\\MicrosoftGame.Config";
+            const std::wstring wconfig = wide + L"/MicrosoftGame.Config";
             if (FILE* f = _wfopen(wconfig.c_str(), L"wb")) {
                 std::fputs("<Game><Resources><Resource Language=\"qq-QQ\"/></Resources></Game>", f);
                 std::fclose(f);
@@ -1045,7 +1052,7 @@ void check_run_time_load() {
             const std::string chunk_game = std::string(tmp2) + "leonida_xpackage_chunk_test";
             CreateDirectoryA(chunk_game.c_str(), nullptr);
             SetEnvironmentVariableA("LEONIDA_GAME_DIR", chunk_game.c_str());
-            if (FILE* f = std::fopen((chunk_game + "\\MicrosoftGame.Config").c_str(), "wb")) {
+            if (FILE* f = std::fopen((chunk_game + "/MicrosoftGame.Config").c_str(), "wb")) {
                 std::fputs("<Game><Resources><Resource Language=\"aa-AA\"/><Resource Language=\"bb-BB\"/></Resources></Game>", f);
                 std::fclose(f);
             }
@@ -1057,7 +1064,7 @@ void check_run_time_load() {
                       enumerate(pk, own, 0, &chunks, nullptr) == E_INVALIDARG &&
                       enumerate(pk, "NotInstalled_0000000000000000000", 0, &chunks, on_chunk) == no_package,
                   "slot 13 (XPackageEnumerateChunkAvailability): the declared languages, each Ready; nothing pending");
-            DeleteFileA((chunk_game + "\\MicrosoftGame.Config").c_str());
+            DeleteFileA((chunk_game + "/MicrosoftGame.Config").c_str());
             RemoveDirectoryA(chunk_game.c_str());
             SetEnvironmentVariableA("LEONIDA_GAME_DIR", nullptr);
 
@@ -1195,7 +1202,7 @@ void check_run_time_load() {
             const std::string game = std::string(tmp) + "leonida_xgame_title_test";
             CreateDirectoryA(game.c_str(), nullptr);
             SetEnvironmentVariableA("LEONIDA_GAME_DIR", game.c_str());
-            const std::string config = game + "\\MicrosoftGame.Config";
+            const std::string config = game + "/MicrosoftGame.Config";
             auto write_config = [&](const char* text) {
                 if (FILE* f = std::fopen(config.c_str(), "wb")) {
                     std::fputs(text, f);
@@ -1386,7 +1393,7 @@ int main() {
         check(created, "create a Unicode content package folder");
         if (created) {
             std::ofstream(folder / L"marker.txt") << "mounted";
-            const auto mapping = L"unused=other;unicode=" + folder.native() + L";last=another";
+            const auto mapping = L"unused=other;unicode=" + folder.wstring() + L";last=another";
             check(SetEnvironmentVariableW(L"LEONIDA_CONTENT_PACKAGES", mapping.c_str()) != 0,
                   "configure the content mapping in the native Windows environment");
             XPackageMountHandle mount{};

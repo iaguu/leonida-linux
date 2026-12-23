@@ -1,7 +1,7 @@
 // XStoreImpl through QueryApiImpl, called the way xgameruntime.lib's XStore* thunks call it: QueryApiImpl with the
 // class id (or a later interface id), one vtable slot with `this` first. Slots follow xgameruntime-docs' layout;
 // arguments follow the public GDK reference. No game data; nothing online.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <cstddef>
 #include <cstdint>

@@ -1,11 +1,15 @@
 // Stand-in for libHttpClient's pch.h, so third_party/xtaskqueue (Source/Task: XTaskQueue and XAsync) builds alone,
 // without the HTTP stack. Only the macros and error codes those files use are defined here.
 #pragma once
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
 #include <objbase.h>
+#else
+#include "../win32_compat.h"
+#endif
 
 #include <atomic>
 #include <cassert>
@@ -41,6 +45,7 @@
 #define ASSERT(condition) assert(condition)
 using DefaultUnnamedMutex = std::mutex;
 using DefaultUnnamedConditionVariable = std::condition_variable;
+using DefaultUnnamedConditionVariableAny = std::condition_variable;
 
 // No tracing, no GDK system-handle tracking, no runtime iterations.
 #define HC_TRACE_ERROR(area, msg, ...) ((void)0)

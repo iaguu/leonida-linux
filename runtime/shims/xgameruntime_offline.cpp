@@ -27,8 +27,10 @@
 //
 // Slots whose signature the public pages don't give answer with a value that is safe whichever way the caller reads
 // it: see `client_not_connected` (XGameStreaming) and `offline_failure`.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <unknwn.h>
+#endif
 
 #include <atomic>
 #include <cstddef>

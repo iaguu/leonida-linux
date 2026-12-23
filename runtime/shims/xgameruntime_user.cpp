@@ -19,7 +19,7 @@
 // Every served slot writes one "[rt] xgameruntime: XUser <name> first call: ..." line with its arguments and answer
 // (XUserGetGamertag one per component), so a boot log shows how far the title got with its user: the player-select
 // prompt needs a signed-in user and its gamertag (docs/re/notes/firstframe.md). Later calls are silent.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cstdint>
@@ -115,7 +115,7 @@ bool valid(XUserHandle h) {
         static std::atomic<bool> s_logged{false};                                                        \
         if (!s_logged.exchange(true)) std::fprintf(stderr, "[rt] xgameruntime: XUser " __VA_ARGS__);     \
     } while (0)
-unsigned long hex(HRESULT hr) { return static_cast<unsigned long>(hr); }
+unsigned long hex(HRESULT hr) { return static_cast<unsigned long>(static_cast<uint32_t>(hr)); }
 
 // ---- IXUserImpl (slots 3-36) ----
 

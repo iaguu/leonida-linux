@@ -2,8 +2,10 @@
 // through QueryApiImpl, called the way xgameruntime.lib's thunks
 // call them: QueryApiImpl with the class id (or an interface id), one vtable slot with `this` first. Slots follow
 // xgameruntime-docs' layout; arguments follow the public GDK reference. No game data; nothing online.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <unknwn.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
