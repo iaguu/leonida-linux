@@ -1,5 +1,9 @@
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "../shims/win32_compat.h"
+#endif
 
 namespace leonida::dstorage {
 inline bool trace_enabled() {

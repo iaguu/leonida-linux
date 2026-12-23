@@ -1,8 +1,12 @@
 // DirectStorage shim (runtime/shims/dstorage.cpp): DStorageGetFactory resolved through the shim registry under its
 // three module names, driven the way a console title calls it, over synthetic files in %TEMP%. No game data, no GPU.
 #include "test_temp_dir.h"
+#ifdef _WIN32
 #include <windows.h>
 #include <d3d12.h>
+#else
+#include "win32_compat_dstorage.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -112,7 +116,7 @@ std::vector<uint8_t> pattern(size_t n, uint32_t seed) {
 void write_file(const fs::path& p, const std::vector<uint8_t>& bytes) {
     fs::create_directories(p.parent_path());
     FILE* f = nullptr;
-    if (_wfopen_s(&f, p.c_str(), L"wb") != 0 || !f) {
+    if (_wfopen_s(&f, p.wstring().c_str(), L"wb") != 0 || !f) {
         std::printf("FAIL: cannot write %ls\n", p.c_str());
         std::exit(1);
     }
@@ -1007,6 +1011,7 @@ struct GuardHold {
 };
 GuardHold* g_hold = nullptr;
 
+#ifdef _WIN32
 LONG CALLBACK hold_on_guard(EXCEPTION_POINTERS* x) {
     const EXCEPTION_RECORD* e = x->ExceptionRecord;
     if (!g_hold || e->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e->NumberParameters < 2)
@@ -1081,6 +1086,26 @@ void test_stats_timing(Env& env) {
     s->Release();
     q->Release();
 }
+#else
+void test_stats_timing(Env& env) {
+    // Windows VEH guard-page pause is Windows-only; still run one realtime memory copy so test_stats sees it.
+    IDStorageQueueX2* q = make_queue(env, 0x80, false, DSTORAGE_REQUEST_SOURCE_MEMORY, DSTORAGE_PRIORITY_REALTIME);
+    if (!q) return;
+    IDStorageStatusArrayX* s = make_status(env, 1);
+    std::vector<uint8_t> src(4096, 0x5A), out(4096, 0);
+    DSTORAGE_REQUEST r{};
+    r.Options.SourceType = DSTORAGE_REQUEST_SOURCE_MEMORY;
+    r.Source = src.data();
+    r.Destination = out.data();
+    r.SourceSize = r.DestinationSize = 4096;
+    q->EnqueueRequest(&r);
+    q->EnqueueStatus(s, 0);
+    q->Submit();
+    check(wait_complete(s, 0) && out == src, "realtime memory copy completes on Linux");
+    s->Release();
+    q->Release();
+}
+#endif
 
 void test_stats(Env& env) {
     DSTORAGE_STATS st{};
@@ -1913,7 +1938,7 @@ void test_page_reads_wait_for_submit(Env& env) {
 
 int main() {
     wchar_t temp[MAX_PATH];
-    wcscpy_s(temp, testfiles::temp_dir().c_str());
+    wcscpy_s(temp, testfiles::temp_dir().wstring().c_str());
     Env env;
     env.root = fs::path(temp) / (L"leonida_dstorage_test_" + std::to_wstring(GetCurrentProcessId()));
     env.game = env.root / L"game";

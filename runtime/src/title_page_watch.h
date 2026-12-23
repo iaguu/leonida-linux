@@ -50,6 +50,8 @@
 #include <windows.h>
 #else
 #include "../shims/win32_compat_fs.h"
+#include <csignal>
+#include <csetjmp>
 #endif
 
 #include "guarded_copy.h"
@@ -866,6 +868,35 @@ inline void set_unguarder(Unguarder unguarder) { state().unguarder.store(unguard
 
 // Whether an overlapped request is still in flight. Its OVERLAPPED is the title's and may be gone by now: a read that
 // faults counts as completed (the title doesn't free an OVERLAPPED it is still waiting on).
+#ifndef _WIN32
+namespace posix_guard {
+inline thread_local sigjmp_buf g_jmp;
+inline thread_local volatile sig_atomic_t g_active = 0;
+inline void segv_handler(int sig, siginfo_t*, void*) {
+    if (g_active) {
+        g_active = 0;
+        siglongjmp(g_jmp, sig ? sig : 1);
+    }
+    struct sigaction dfl {};
+    dfl.sa_handler = SIG_DFL;
+    sigemptyset(&dfl.sa_mask);
+    sigaction(sig, &dfl, nullptr);
+    raise(sig);
+}
+inline void install() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        struct sigaction sa {};
+        sa.sa_sigaction = &segv_handler;
+        sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGSEGV, &sa, nullptr);
+        sigaction(SIGBUS, &sa, nullptr);
+    });
+}
+}  // namespace posix_guard
+#endif
+
 inline bool overlapped_pending(const OVERLAPPED* overlapped) {
 #ifdef _WIN32
     __try {  // the read is a call (src/guarded_copy.h): clang-cl does not cover an inline load without /EHa
@@ -874,7 +905,13 @@ inline bool overlapped_pending(const OVERLAPPED* overlapped) {
         return false;
     }
 #else
-    return overlapped && guarded::read_word(&overlapped->Internal) == static_cast<ULONG_PTR>(STATUS_PENDING);
+    if (!overlapped) return false;
+    posix_guard::install();
+    if (sigsetjmp(posix_guard::g_jmp, 1) != 0) return false;
+    posix_guard::g_active = 1;
+    const bool pending = guarded::read_word(&overlapped->Internal) == static_cast<ULONG_PTR>(STATUS_PENDING);
+    posix_guard::g_active = 0;
+    return pending;
 #endif
 }
 
@@ -983,7 +1020,11 @@ inline bool move_guarded(void* destination, const void* source, std::size_t byte
         return false;
     }
 #else
+    posix_guard::install();
+    if (sigsetjmp(posix_guard::g_jmp, 1) != 0) return false;
+    posix_guard::g_active = 1;
     guarded::move(destination, source, bytes);
+    posix_guard::g_active = 0;
     return true;
 #endif
 }
@@ -1002,10 +1043,14 @@ inline bool store_guarded(void* destination, std::uint64_t value, std::size_t by
         return false;
     }
 #else
+    posix_guard::install();
+    if (sigsetjmp(posix_guard::g_jmp, 1) != 0) return false;
+    posix_guard::g_active = 1;
     if (bytes == 8)
         guarded::store64(destination, value);
     else
         guarded::store32(destination, static_cast<std::uint32_t>(value));
+    posix_guard::g_active = 0;
     return true;
 #endif
 }

@@ -1,6 +1,11 @@
 // Shared shader-library location for the Vulkan and DirectStorage runtimes.
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "../shims/win32_compat.h"
+#include <unistd.h>
+#endif
 #include <bit>
 #include <filesystem>
 #include <fstream>
@@ -19,6 +24,7 @@ inline std::filesystem::path shader_directory_from_file(const std::filesystem::p
 
     // make_game records an absolute Unix path on Linux. Resolve it inside the running Wine prefix.
     if (text.front() == '/') {
+#ifdef _WIN32
         using WineDosPath = wchar_t* (CDECL*)(const char*);
         const auto to_dos = std::bit_cast<WineDosPath>(
             ::GetProcAddress(::GetModuleHandleW(L"kernel32.dll"), "wine_get_dos_file_name"));
@@ -27,6 +33,9 @@ inline std::filesystem::path shader_directory_from_file(const std::filesystem::p
         const std::unique_ptr<wchar_t, decltype(release)> path(to_dos(text.c_str()), release);
         if (path) return std::filesystem::path(path.get());
         return {};
+#else
+        return std::filesystem::path(text);
+#endif
     }
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }
@@ -43,11 +52,19 @@ inline std::filesystem::path configured(std::string* error = nullptr, const std:
             }
         }
         if (!config.empty()) return shader_directory_from_file(config);
+#ifdef _WIN32
         std::wstring exe(32768, L'\0');
         const DWORD length = ::GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
         if (!length || length >= exe.size()) return {};
         exe.resize(length);
         return shader_directory_from_file(std::filesystem::path(exe).parent_path() / L"shader_path.txt");
+#else
+        char exe[4096]{};
+        const ssize_t length = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        if (length <= 0) return {};
+        exe[length] = '\0';
+        return shader_directory_from_file(std::filesystem::path(exe).parent_path() / "shader_path.txt");
+#endif
     } catch (const std::exception& e) {
         if (error) *error = e.what();
         return {};

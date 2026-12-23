@@ -13,8 +13,14 @@
 //   - A queue half full submits itself, but a read into physical pages and everything enqueued behind it wait for
 //     the title's own Submit: the title may fill the page list only then (hold_pages below).
 // Nothing here goes online or touches the GPU.
+#ifdef _WIN32
 #include <windows.h>
 #include <d3d12.h>
+#else
+#include "win32_compat_dstorage.h"
+#include <csignal>
+#include <csetjmp>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -71,7 +77,8 @@ void log_once(const std::string& key, const std::string& line) {
 
 std::string guid_text(const GUID& g) {
     char b[48];
-    std::snprintf(b, sizeof b, "{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", g.Data1, g.Data2, g.Data3,
+    std::snprintf(b, sizeof b, "{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}",
+                  static_cast<unsigned long>(g.Data1), g.Data2, g.Data3,
                   g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
     return b;
 }
@@ -80,7 +87,7 @@ bool same_guid(const GUID& a, const GUID& b) { return std::memcmp(&a, &b, sizeof
 
 std::string hr_text(HRESULT hr) {
     char b[16];
-    std::snprintf(b, sizeof b, "0x%08lx", static_cast<unsigned long>(hr));
+    std::snprintf(b, sizeof b, "0x%08lx", static_cast<unsigned long>(static_cast<uint32_t>(hr)));
     return b;
 }
 
@@ -414,6 +421,7 @@ File* live_file(IDStorageFileX* p) {
 // function with __try cannot have any that need unwinding. The bytes move in leonida::guarded::move, not the CRT's
 // memmove: under Wine a fault inside ucrtbase never reaches this __except (src/guarded_copy.h).
 bool guarded_move(void* destination, const void* source, size_t size) {
+#ifdef _WIN32
     __try {
         leonida::guarded::move(destination, source, size);
         return true;
@@ -421,12 +429,22 @@ bool guarded_move(void* destination, const void* source, size_t size) {
                                                                   : EXCEPTION_CONTINUE_SEARCH) {
         return false;
     }
+#else
+    namespace pg = leonida::kernel_writes::posix_guard;
+    pg::install();
+    if (sigsetjmp(pg::g_jmp, 1) != 0) return false;
+    pg::g_active = 1;
+    leonida::guarded::move(destination, source, size);
+    pg::g_active = 0;
+    return true;
+#endif
 }
 
 // Reads one byte of every 4 KiB page of the range from user mode. Title memory that xmem maps from physical pages is
 // committed by a vectored handler on first touch; a kernel write (ReadFile) raises no user-mode fault and fails with
 // ERROR_NOACCESS instead. No C++ objects here: the function has __try.
 void touch_pages(void* buffer, size_t size) {
+#ifdef _WIN32
     const uintptr_t start = reinterpret_cast<uintptr_t>(buffer);
     for (uintptr_t page = start & ~uintptr_t{0xfff}; page < start + size; page += 0x1000) {
         __try {
@@ -434,6 +452,18 @@ void touch_pages(void* buffer, size_t size) {
         } __except (EXCEPTION_EXECUTE_HANDLER) {
         }
     }
+#else
+    namespace pg = leonida::kernel_writes::posix_guard;
+    pg::install();
+    const uintptr_t start = reinterpret_cast<uintptr_t>(buffer);
+    for (uintptr_t page = start & ~uintptr_t{0xfff}; page < start + size; page += 0x1000) {
+        if (sigsetjmp(pg::g_jmp, 1) == 0) {
+            pg::g_active = 1;
+            (void)*reinterpret_cast<volatile const unsigned char*>(page < start ? start : page);
+            pg::g_active = 0;
+        }
+    }
+#endif
 }
 
 // A copy into a request's destination, title memory: through kernel_writes like the file reads into it, so a page the
@@ -479,7 +509,12 @@ const leonida::bcpack::Calibration* bcpack_history() {
             path = shaders.parent_path() / "bcpack" / "history.bcph";
         }
         FILE* raw = nullptr;
+#ifdef _WIN32
         if (_wfopen_s(&raw, path.c_str(), L"rb") || !raw) {
+#else
+        raw = std::fopen(path.c_str(), "rb");
+        if (!raw) {
+#endif
             log_once("history-open", "could not open the local BCPack predictor profile");
             return {};
         }

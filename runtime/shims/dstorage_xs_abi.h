@@ -13,8 +13,12 @@
 //     log the others. The other PC ids are declared only so they can be refused.
 //   - The capacity bounds, DSTORAGE_REQUEST_MAX_NAME and the E_DSTORAGE_* values are the PC header's.
 #pragma once
+#ifdef _WIN32
 #include <windows.h>
 #include <unknwn.h>
+#else
+#include "win32_compat_dstorage.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -268,11 +272,13 @@ struct DSTORAGE_ERROR_RECORD {
     UINT32 FailureCount;
     DSTORAGE_ERROR_FIRST_FAILURE FirstFailure;
 };
+#ifdef _WIN32
 static_assert(offsetof(DSTORAGE_ERROR_RECORD, FirstFailure) == 8);
 static_assert(offsetof(DSTORAGE_ERROR_FIRST_FAILURE, Request) == 8);
 static_assert(offsetof(DSTORAGE_ERROR_REQUEST, Filename) == 20 && offsetof(DSTORAGE_ERROR_REQUEST, FileOffset) == 544);
 static_assert(offsetof(DSTORAGE_ERROR_REQUEST, Name) == 576 && sizeof(DSTORAGE_ERROR_REQUEST) == 640);
 static_assert(sizeof(DSTORAGE_ERROR_RECORD) == 656);
+#endif
 
 struct DSTORAGE_PRIORITY_STATS {
     UINT32 CurrentQueueCount;

@@ -1657,7 +1657,7 @@ inline HANDLE CreateFileW(LPCSTR path, DWORD access, DWORD share_mode, LPSECURIT
     return CreateFileA(path, access, share_mode, sa, disposition, flags_attrs, tmpl);
 }
 
-inline BOOL ReadFile(HANDLE h, LPVOID buf, DWORD to_read, LPDWORD out_read, LPOVERLAPPED) noexcept {
+inline BOOL ReadFile(HANDLE h, LPVOID buf, DWORD to_read, LPDWORD out_read, LPOVERLAPPED ov) noexcept {
     if (out_read) *out_read = 0;
     if (!h || h == INVALID_HANDLE_VALUE || (!buf && to_read > 0)) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1674,9 +1674,19 @@ inline BOOL ReadFile(HANDLE h, LPVOID buf, DWORD to_read, LPDWORD out_read, LPOV
         }
         fd = slot->fd;
     }
-    const ssize_t n = ::read(fd, buf, to_read);
+    ssize_t n = -1;
+    if (ov) {
+        const off_t off = static_cast<off_t>((static_cast<uint64_t>(ov->OffsetHigh) << 32) | ov->Offset);
+        n = ::pread(fd, buf, to_read, off);
+        if (n >= 0) {
+            ov->Internal = 0;
+            ov->InternalHigh = static_cast<uintptr_t>(n);
+        }
+    } else {
+        n = ::read(fd, buf, to_read);
+    }
     if (n < 0) {
-        SetLastError(ERROR_ACCESS_DENIED);
+        SetLastError(errno == EFAULT ? 998u /*ERROR_NOACCESS*/ : ERROR_ACCESS_DENIED);
         return FALSE;
     }
     if (out_read) *out_read = static_cast<DWORD>(n);

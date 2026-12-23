@@ -5694,4 +5694,33 @@ if(NOT WIN32)
   )
   target_include_directories(file_system_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
   target_link_libraries(file_system_test PRIVATE Threads::Threads)
+
+  # Block 6B: dstorage.cpp (Xbox DirectStorage queues, zlib, BCPack, swizzle, physical pages via xmem_linux_subset)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  set(bcpack_tools "${CMAKE_CURRENT_SOURCE_DIR}/../tools")
+  set(bcpack_tables "${CMAKE_CURRENT_BINARY_DIR}/bcpack_tables.inc")
+  add_custom_command(OUTPUT "${bcpack_tables}"
+    COMMAND "${Python3_EXECUTABLE}" -I "${bcpack_tools}/gen_bcpack_runtime_tables.py" "${bcpack_tables}"
+    DEPENDS "${bcpack_tools}/gen_bcpack_runtime_tables.py" "${bcpack_tools}/bcpack.py"
+            "${bcpack_tools}/bcpack_tables.py" "${bcpack_tools}/bcpack_tables_bptc.py"
+    VERBATIM)
+  add_library(gta6rt_bcpack STATIC src/bcpack.cpp "${bcpack_tables}")
+  target_include_directories(gta6rt_bcpack PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+
+  set(dstorage_vectors "${CMAKE_CURRENT_BINARY_DIR}/dstorage_vectors.inc")
+  add_custom_command(OUTPUT "${dstorage_vectors}"
+    COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/test/dstorage_vectors.py" "${dstorage_vectors}"
+    DEPENDS test/dstorage_vectors.py ../tests/test_bcpack.py "${bcpack_tools}/bcpack.py"
+            "${bcpack_tools}/bcpack_tables.py" "${bcpack_tools}/bcpack_tables_bptc.py"
+    VERBATIM)
+  add_executable(dstorage_test
+    "${dstorage_vectors}"
+    test/dstorage_test.cpp
+    shims/dstorage.cpp
+    shims/file_system.cpp
+    shims/xmem_linux_subset.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(dstorage_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims "${CMAKE_CURRENT_BINARY_DIR}")
+  target_link_libraries(dstorage_test PRIVATE gta6rt_bcpack Threads::Threads)
 endif()
