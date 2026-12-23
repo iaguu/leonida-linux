@@ -41,9 +41,13 @@
 //
 // LEONIDA_BVH_BUILDER=console turns the shim off, so the imports bind to the bundled DLL as before (for work on the
 // console programs themselves, #5680 and #7318). The variable is read once, when the shim registers.
+#ifdef _WIN32
 #include <windows.h>
 
 #include <d3d12.h>
+#else
+#include "win32_compat_d3d12_rt.h"
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -57,7 +61,15 @@
 #ifdef LEONIDA_VULKAN_DEVICE
 #include "d3d12_com.h"   // rt::d3d12::hold_until_reset
 #endif
+#if defined(_WIN32) || defined(LEONIDA_HAVE_D3D12_XS_DEVICE)
 #include "d3d12_xs_device.h"
+#else
+namespace rt::d3d12_xs {
+// Weak defaults until d3d12_xs_device.cpp is linked on Linux (Block 7C).
+__attribute__((weak)) ID3D12Device* device_proxy_real_device(const void*) { return nullptr; }
+__attribute__((weak)) IUnknown* real_object_behind_proxy(const void*) { return nullptr; }
+}  // namespace rt::d3d12_xs
+#endif
 #include "shims.h"
 #include "../src/xdxr_descs.h"
 #include "xbox_bvh_builder_rules.h"

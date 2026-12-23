@@ -5723,4 +5723,18 @@ if(NOT WIN32)
   )
   target_include_directories(dstorage_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(dstorage_test PRIVATE gta6rt_bcpack Threads::Threads)
+
+  # Block 7A: xbox_bvh_builder.cpp (CPU rules + synthetic COM/proxy/scratch test)
+  add_executable(xbox_bvh_builder_rules_test
+    test/xbox_bvh_builder_rules_test.cpp
+  )
+  target_include_directories(xbox_bvh_builder_rules_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+
+  add_executable(xbox_bvh_builder_linux_test
+    test/xbox_bvh_builder_linux_test.cpp
+    shims/xbox_bvh_builder.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(xbox_bvh_builder_linux_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(xbox_bvh_builder_linux_test PRIVATE Threads::Threads)
 endif()

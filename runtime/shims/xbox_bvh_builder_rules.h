@@ -7,8 +7,12 @@
 //     the running total wrapping past 2^64 (which would size the buffer too small and overlap the regions).
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
 #include <d3d12.h>
+#else
+#include "win32_compat_d3d12_rt.h"
+#endif
 
 #include <cstdint>
 

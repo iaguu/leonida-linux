@@ -51,6 +51,8 @@ jobs:
             ws2_offline_test \
             file_system_test \
             dstorage_test \
+            xbox_bvh_builder_rules_test \
+            xbox_bvh_builder_linux_test \
             vulkan13_features_test \
             vulkan_mesh_limits_test \
             spirv_stage_link_test \
@@ -91,6 +93,9 @@ jobs:
           ./ws2_offline_test
           ./file_system_test
           ./dstorage_test
+          ./xbox_bvh_builder_rules_test
+          ./xbox_bvh_builder_linux_test
+          LEONIDA_BVH_BUILDER=console ./xbox_bvh_builder_linux_test --console
           ./vulkan13_features_test
           ./vulkan_mesh_limits_test
           ./spirv_stage_link_test

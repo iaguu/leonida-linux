@@ -14,7 +14,7 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
   - `1 FAIL` on `llvmpipe` (`vk_texture_test`, texel offset limits)
 - **Python synthetic SPIR-V / CPU / swizzle tests:** `87 passed, 12 skipped, 47 subtests passed` (`pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py`).
 
-## Ported Shims Scorecard (`25 / 30` Win32 shims + `7` already portable = `32 / 37` Linux-ready)
+## Ported Shims Scorecard (`26 / 30` Win32 shims + `7` already portable = `33 / 37` Linux-ready)
 
 ### Already Portable (0 `<windows.h>` dependencies)
 - `d3d12_vulkan_device.cpp`, `d3d12_com.cpp`, `dxgi_com.cpp`, `d3d12_xs_pso_stream.cpp`, `d3d12_xs_rootsig.cpp`, `package_splash.cpp`, `xbox_present.cpp`
@@ -43,16 +43,17 @@ This branch incrementally ports the Windows-only shims in `runtime/shims/` to Li
 - [x] `runtime/shims/ws2_offline.cpp` — loopback-only Winsock2 / `wsock32` shim over POSIX sockets with `win32_compat_ws2.h`, wildcard-to-loopback rewrite, multicast refusal, IOCP/APC overlapped completion (`ws2_offline_test`: **87 checks, 0 failures**)
 - [x] `runtime/shims/file_system.cpp` — full `GAME:\`/`G:\`/`T:\` VFS with overlay copy-up, tombstones, case-insensitive ASCII+Latin-1 POSIX resolution, trailing-dot/space & wildcard parity, `win32_compat_fs.h`, `dladdr()` caller trace (`file_system_test`: **538 checks, 0 failures**)
 - [x] `runtime/shims/dstorage.cpp` — Xbox DirectStorage queues, RFC 1950 zlib, BCPack BC1–BC7, macro-unshuffle swizzles, `sigsetjmp`/`SIGSEGV` guard (`title_page_watch.h`), `pread()` positional reads, `memfd_create`+`mmap(MAP_SHARED)` 64 KiB physical pages via `xmem_linux_subset.cpp` (`dstorage_test`: **555 checks, 0 failures**)
+- [x] `runtime/shims/xbox_bvh_builder.cpp` + `xbox_bvh_builder_rules.h` — all 7 `XboxBvhBuilder.dll` exports over `win32_compat_d3d12_rt.h`, weak `d3d12_xs_device` proxy-unwrap hooks (auto-overridden when `d3d12_xs_device.cpp` links), postbuild `0x10` skip & 16-entry cap, disjoint 256 B rehydrate scratch regions (`xbox_bvh_builder_rules_test`: **20/20 PASS**; `xbox_bvh_builder_linux_test` + `--console`: **25 checks, 0 failures**)
 
-### Remaining Backlog (`5` Win32 shims)
+### Remaining Backlog (`4` Win32 shims)
 1. **Optional SDL3 Input (`gameinput.cpp`)** *(non-SDL `gameinput_no_sdl.cpp` already passes)*
-2. **Core OS / Memory / GPU Bridge (`xmem.cpp`, `d3d12_xs.cpp`, `d3d12_xs_device.cpp`, `xbox_bvh_builder.cpp`)**
+2. **Core OS / Memory / GPU Bridge (`xmem.cpp`, `d3d12_xs.cpp`, `d3d12_xs_device.cpp`)**
 
 ## Quick Local Run (Linux)
 
 ```bash
 cmake -S runtime -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
-cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test process_cmdline_test com_shim_test silent_audio_test ws2_offline_test file_system_test dstorage_test
+cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test process_cmdline_test com_shim_test silent_audio_test ws2_offline_test file_system_test dstorage_test xbox_bvh_builder_rules_test xbox_bvh_builder_linux_test
 ./build-linux/root_signature_test
 ./build-linux/host_cpu_test
 ./build-linux/linux_shims_block1_test
@@ -76,4 +77,7 @@ LEONIDA_HDR=1 ./build-linux/xgameruntime_offline_test
 ./build-linux/ws2_offline_test
 ./build-linux/file_system_test
 ./build-linux/dstorage_test
+./build-linux/xbox_bvh_builder_rules_test
+./build-linux/xbox_bvh_builder_linux_test
+LEONIDA_BVH_BUILDER=console ./build-linux/xbox_bvh_builder_linux_test --console
 ```
