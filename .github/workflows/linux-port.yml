@@ -48,6 +48,7 @@ jobs:
             process_cmdline_test \
             com_shim_test \
             silent_audio_test \
+            ws2_offline_test \
             vulkan13_features_test \
             vulkan_mesh_limits_test \
             spirv_stage_link_test \
@@ -85,6 +86,7 @@ jobs:
           ./process_cmdline_test
           ./com_shim_test
           ./silent_audio_test
+          ./ws2_offline_test
           ./vulkan13_features_test
           ./vulkan_mesh_limits_test
           ./spirv_stage_link_test

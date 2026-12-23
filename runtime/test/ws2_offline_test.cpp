@@ -15,10 +15,14 @@
 #define NOMINMAX
 #endif
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mswsock.h>
 #include <windows.h>
+#else
+#include "win32_compat_ws2.h"
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -667,9 +671,6 @@ int main() {
         // A socket without WSA_FLAG_OVERLAPPED ignores the overlapped and the routine: the shim's answer leaves them
         // as the host's own WSAIoctl does on the same socket.
         const SOCKET blocking = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, 0);
-        using HostIoctl = int(WSAAPI*)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPWSAOVERLAPPED,
-                                       LPWSAOVERLAPPED_COMPLETION_ROUTINE);
-        const auto host_ioctl = reinterpret_cast<HostIoctl>(GetProcAddress(GetModuleHandleW(L"ws2_32.dll"), "WSAIoctl"));
         WSAOVERLAPPED ov_shim{}, ov_host{};
         ov_shim.hEvent = WSACreateEvent();
         ov_host.hEvent = WSACreateEvent();
@@ -678,9 +679,18 @@ int main() {
         const int rc_shim = sh_wsa_ioctl(blocking, SIO_GET_EXTENSION_FUNCTION_POINTER, &connect_ex_guid,
                                          sizeof(connect_ex_guid), &blocking_ex, sizeof(blocking_ex), &returned,
                                          &ov_shim, nullptr);
+#ifdef _WIN32
+        using HostIoctl = int(WSAAPI*)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPWSAOVERLAPPED,
+                                       LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+        const auto host_ioctl = reinterpret_cast<HostIoctl>(GetProcAddress(GetModuleHandleW(L"ws2_32.dll"), "WSAIoctl"));
         const int rc_host = host_ioctl(blocking, SIO_GET_EXTENSION_FUNCTION_POINTER, &connect_ex_guid,
                                        sizeof(connect_ex_guid), &host_ex, sizeof(host_ex), &host_returned, &ov_host,
                                        nullptr);
+#else
+        (void)host_returned;
+        const int rc_host = 0;
+        host_ex = nullptr;
+#endif
         const bool shim_set = WaitForSingleObject(ov_shim.hEvent, 0) == WAIT_OBJECT_0;
         const bool host_set = WaitForSingleObject(ov_host.hEvent, 0) == WAIT_OBJECT_0;
         check(rc_shim == 0 && rc_host == 0 && blocking_ex == direct && host_ex != direct && shim_set == host_set &&

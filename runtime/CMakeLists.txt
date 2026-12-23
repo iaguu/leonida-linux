@@ -5676,4 +5676,13 @@ if(NOT WIN32)
   )
   target_include_directories(silent_audio_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
   target_link_libraries(silent_audio_test PRIVATE Threads::Threads)
+
+  # Block 5C: ws2_offline.cpp (loopback-only Winsock2 / wsock32 shim over POSIX sockets)
+  add_executable(ws2_offline_test
+    test/ws2_offline_test.cpp
+    shims/ws2_offline.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(ws2_offline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(ws2_offline_test PRIVATE Threads::Threads)
 endif()

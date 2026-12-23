@@ -45,10 +45,14 @@
 #define NOMINMAX
 #endif
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <mswsock.h>
 #include <windows.h>
+#else
+#include "win32_compat_ws2.h"
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -66,6 +70,7 @@
 namespace rt::ws2 {
 namespace {
 
+#ifdef _WIN32
 HMODULE host_ws2() {
     static HMODULE mod = LoadLibraryExW(L"ws2_32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     return mod;
@@ -93,6 +98,10 @@ int wsa_last_error() {
     static LastErrFn fn = host_proc<LastErrFn>("WSAGetLastError");
     return fn ? fn() : static_cast<int>(GetLastError());
 }
+#else
+void set_wsa_error(int err) { ::WSASetLastError(err); }
+int wsa_last_error() { return ::WSAGetLastError(); }
+#endif
 
 uint16_t read_be16(uint16_t net_val) {
     const auto* b = reinterpret_cast<const uint8_t*>(&net_val);
@@ -244,6 +253,7 @@ bool is_loopback_node_a(const char* node) {
         clean.resize(pct);
     }
 
+#ifdef _WIN32
     using InetPtonFn = INT(WSAAPI*)(INT, PCSTR, PVOID);
     static InetPtonFn pton = host_proc<InetPtonFn>("inet_pton");
     if (pton) {
@@ -252,6 +262,10 @@ bool is_loopback_node_a(const char* node) {
     } else if (clean == "::1") {
         return true;
     }
+#else
+    uint8_t v6[16] = {};
+    if (::inet_pton(AF_INET6, clean.c_str(), v6) == 1) return is_ipv6_loopback_bytes(v6);
+#endif
     return false;
 }
 
@@ -289,6 +303,7 @@ int WSAAPI connect_offline(SOCKET s, const sockaddr* name, int namelen) {
         set_wsa_error(WSAENETUNREACH);
         return SOCKET_ERROR;
     }
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, const sockaddr*, int);
     static Fn real_fn = host_proc<Fn>("connect");
     if (!real_fn) {
@@ -296,6 +311,11 @@ int WSAAPI connect_offline(SOCKET s, const sockaddr* name, int namelen) {
         return SOCKET_ERROR;
     }
     return real_fn(s, name, namelen);
+#else
+    const int rc = ::connect(static_cast<int>(s), name, static_cast<socklen_t>(namelen));
+    if (rc != 0) set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+    return rc;
+#endif
 }
 
 int WSAAPI wsa_connect_offline(SOCKET s, const sockaddr* name, int namelen, LPWSABUF caller_data,
@@ -305,6 +325,7 @@ int WSAAPI wsa_connect_offline(SOCKET s, const sockaddr* name, int namelen, LPWS
         set_wsa_error(WSAENETUNREACH);
         return SOCKET_ERROR;
     }
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, const sockaddr*, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
     static Fn real_fn = host_proc<Fn>("WSAConnect");
     if (!real_fn) {
@@ -312,6 +333,13 @@ int WSAAPI wsa_connect_offline(SOCKET s, const sockaddr* name, int namelen, LPWS
         return SOCKET_ERROR;
     }
     return real_fn(s, name, namelen, caller_data, callee_data, sqos, gqos);
+#else
+    (void)caller_data;
+    (void)callee_data;
+    (void)sqos;
+    (void)gqos;
+    return connect_offline(s, name, namelen);
+#endif
 }
 
 BOOL WSAAPI wsa_connect_by_name_a_offline(SOCKET s, LPCSTR nodename, LPCSTR servicename,
@@ -323,6 +351,7 @@ BOOL WSAAPI wsa_connect_by_name_a_offline(SOCKET s, LPCSTR nodename, LPCSTR serv
         set_wsa_error(WSAENETUNREACH);
         return FALSE;
     }
+#ifdef _WIN32
     using Fn = BOOL(WSAAPI*)(SOCKET, LPCSTR, LPCSTR, LPDWORD, LPSOCKADDR, LPDWORD, LPSOCKADDR, const timeval*,
                              LPWSAOVERLAPPED);
     static Fn real_fn = host_proc<Fn>("WSAConnectByNameA");
@@ -333,6 +362,31 @@ BOOL WSAAPI wsa_connect_by_name_a_offline(SOCKET s, LPCSTR nodename, LPCSTR serv
     // The host would resolve "localhost" through its hosts file; hand it the literal instead.
     LPCSTR node = is_localhost_name_a(nodename) ? "127.0.0.1" : nodename;
     return real_fn(s, node, servicename, local_addr_len, local_addr, remote_addr_len, remote_addr, timeout, reserved);
+#else
+    (void)local_addr_len;
+    (void)local_addr;
+    (void)remote_addr_len;
+    (void)remote_addr;
+    (void)timeout;
+    (void)reserved;
+    LPCSTR node = is_localhost_name_a(nodename) ? "127.0.0.1" : nodename;
+    addrinfo* res = nullptr;
+    if (::getaddrinfo(node, servicename, nullptr, &res) != 0 || !res) {
+        set_wsa_error(WSAHOST_NOT_FOUND);
+        return FALSE;
+    }
+    bool ok = false;
+    for (addrinfo* cur = res; cur; cur = cur->ai_next) {
+        if (is_loopback_sockaddr(cur->ai_addr, static_cast<int>(cur->ai_addrlen)) &&
+            ::connect(static_cast<int>(s), cur->ai_addr, cur->ai_addrlen) == 0) {
+            ok = true;
+            break;
+        }
+    }
+    ::freeaddrinfo(res);
+    if (!ok) set_wsa_error(WSAENETUNREACH);
+    return ok ? TRUE : FALSE;
+#endif
 }
 
 BOOL WSAAPI wsa_connect_by_name_w_offline(SOCKET s, LPWSTR nodename, LPWSTR servicename,
@@ -344,6 +398,7 @@ BOOL WSAAPI wsa_connect_by_name_w_offline(SOCKET s, LPWSTR nodename, LPWSTR serv
         set_wsa_error(WSAENETUNREACH);
         return FALSE;
     }
+#ifdef _WIN32
     using Fn = BOOL(WSAAPI*)(SOCKET, LPWSTR, LPWSTR, LPDWORD, LPSOCKADDR, LPDWORD, LPSOCKADDR, const timeval*,
                              LPWSAOVERLAPPED);
     static Fn real_fn = host_proc<Fn>("WSAConnectByNameW");
@@ -355,6 +410,12 @@ BOOL WSAAPI wsa_connect_by_name_w_offline(SOCKET s, LPWSTR nodename, LPWSTR serv
     wchar_t loopback[] = L"127.0.0.1";
     LPWSTR node = is_localhost_name_a(narrow_ascii(nodename).c_str()) ? loopback : nodename;
     return real_fn(s, node, servicename, local_addr_len, local_addr, remote_addr_len, remote_addr, timeout, reserved);
+#else
+    const std::string node = narrow_ascii(nodename);
+    const std::string svc = narrow_ascii(servicename);
+    return wsa_connect_by_name_a_offline(s, node.c_str(), servicename ? svc.c_str() : nullptr, local_addr_len,
+                                         local_addr, remote_addr_len, remote_addr, timeout, reserved);
+#endif
 }
 
 BOOL WSAAPI wsa_connect_by_list_offline(SOCKET s, PSOCKET_ADDRESS_LIST addr_list, LPDWORD local_addr_len,
@@ -372,6 +433,7 @@ BOOL WSAAPI wsa_connect_by_list_offline(SOCKET s, PSOCKET_ADDRESS_LIST addr_list
             return FALSE;
         }
     }
+#ifdef _WIN32
     using Fn = BOOL(WSAAPI*)(SOCKET, PSOCKET_ADDRESS_LIST, LPDWORD, LPSOCKADDR, LPDWORD, LPSOCKADDR, const timeval*,
                              LPWSAOVERLAPPED);
     static Fn real_fn = host_proc<Fn>("WSAConnectByList");
@@ -380,6 +442,22 @@ BOOL WSAAPI wsa_connect_by_list_offline(SOCKET s, PSOCKET_ADDRESS_LIST addr_list
         return FALSE;
     }
     return real_fn(s, addr_list, local_addr_len, local_addr, remote_addr_len, remote_addr, timeout, reserved);
+#else
+    (void)local_addr_len;
+    (void)local_addr;
+    (void)remote_addr_len;
+    (void)remote_addr;
+    (void)timeout;
+    (void)reserved;
+    for (INT i = 0; i < addr_list->iAddressCount; ++i) {
+        const SOCKET_ADDRESS& entry = addr_list->Address[i];
+        if (::connect(static_cast<int>(s), entry.lpSockaddr, static_cast<socklen_t>(entry.iSockaddrLength)) == 0) {
+            return TRUE;
+        }
+    }
+    set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+    return FALSE;
+#endif
 }
 
 // sendto, WSASendTo, WSASendMsg and WSAJoinLeaf bind an unbound socket to the wildcard address (Microsoft's remarks
@@ -387,6 +465,7 @@ BOOL WSAAPI wsa_connect_by_list_offline(SOCKET s, PSOCKET_ADDRESS_LIST addr_list
 // hosts. Bind such a socket to the loopback address of the (already checked) loopback destination's family first.
 // Returns false, with WSAEADDRNOTAVAIL set, only if the socket is still unbound afterwards.
 bool bind_loopback_if_unbound(SOCKET s, const sockaddr* dest) {
+#ifdef _WIN32
     using NameFn = int(WSAAPI*)(SOCKET, sockaddr*, int*);
     using BindFn = int(WSAAPI*)(SOCKET, const sockaddr*, int);
     using LastErrFn = int(WSAAPI*)();
@@ -404,6 +483,20 @@ bool bind_loopback_if_unbound(SOCKET s, const sockaddr* dest) {
         return real_getsockname(s, reinterpret_cast<sockaddr*>(&local), &local_len) == SOCKET_ERROR &&
                real_last_error() == WSAEINVAL;
     };
+#else
+    const auto real_bind = [](SOCKET sock, const sockaddr* addr, int len) {
+        return ::bind(static_cast<int>(sock), addr, static_cast<socklen_t>(len));
+    };
+    // On Linux an unbound socket reports getsockname() == 0 with port 0.
+    const auto unbound = [&] {
+        sockaddr_storage local{};
+        socklen_t local_len = sizeof(local);
+        if (::getsockname(static_cast<int>(s), reinterpret_cast<sockaddr*>(&local), &local_len) != 0) return false;
+        if (local.ss_family == AF_INET) return reinterpret_cast<const sockaddr_in*>(&local)->sin_port == 0;
+        if (local.ss_family == AF_INET6) return reinterpret_cast<const sockaddr_in6*>(&local)->sin6_port == 0;
+        return false;
+    };
+#endif
     if (!unbound()) return true;
 
     sockaddr_storage local{};
@@ -446,6 +539,7 @@ int WSAAPI sendto_offline(SOCKET s, const char* buf, int len, int flags, const s
         return SOCKET_ERROR;
     }
     if (to && tolen > 0 && !bind_loopback_if_unbound(s, to)) return SOCKET_ERROR;
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, const char*, int, int, const sockaddr*, int);
     static Fn real_fn = host_proc<Fn>("sendto");
     if (!real_fn) {
@@ -453,6 +547,12 @@ int WSAAPI sendto_offline(SOCKET s, const char* buf, int len, int flags, const s
         return SOCKET_ERROR;
     }
     return real_fn(s, buf, len, flags, to, tolen);
+#else
+    const ssize_t rc = ::sendto(static_cast<int>(s), buf, static_cast<size_t>(len > 0 ? len : 0), flags, to,
+                                static_cast<socklen_t>(tolen > 0 ? tolen : 0));
+    if (rc < 0) set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+    return static_cast<int>(rc);
+#endif
 }
 
 int WSAAPI wsa_send_to_offline(SOCKET s, LPWSABUF buffers, DWORD buffer_count, LPDWORD bytes_sent, DWORD flags,
@@ -464,6 +564,7 @@ int WSAAPI wsa_send_to_offline(SOCKET s, LPWSABUF buffers, DWORD buffer_count, L
         return SOCKET_ERROR;
     }
     if (to && tolen > 0 && !bind_loopback_if_unbound(s, to)) return SOCKET_ERROR;
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, LPWSABUF, DWORD, LPDWORD, DWORD, const sockaddr*, int, LPWSAOVERLAPPED,
                             LPWSAOVERLAPPED_COMPLETION_ROUTINE);
     static Fn real_fn = host_proc<Fn>("WSASendTo");
@@ -472,6 +573,11 @@ int WSAAPI wsa_send_to_offline(SOCKET s, LPWSABUF buffers, DWORD buffer_count, L
         return SOCKET_ERROR;
     }
     return real_fn(s, buffers, buffer_count, bytes_sent, flags, to, tolen, overlapped, completion);
+#else
+    (void)overlapped;
+    (void)completion;
+    return linux_send_buffers(s, buffers, buffer_count, bytes_sent, static_cast<int>(flags), to, tolen);
+#endif
 }
 
 int WSAAPI wsa_send_msg_offline(SOCKET s, LPWSAMSG msg, DWORD flags, LPDWORD bytes_sent,
@@ -482,6 +588,7 @@ int WSAAPI wsa_send_msg_offline(SOCKET s, LPWSAMSG msg, DWORD flags, LPDWORD byt
         return SOCKET_ERROR;
     }
     if (msg && msg->name && msg->namelen > 0 && !bind_loopback_if_unbound(s, msg->name)) return SOCKET_ERROR;
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, LPWSAMSG, DWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
     static Fn real_fn = host_proc<Fn>("WSASendMsg");
     if (!real_fn) {
@@ -489,6 +596,16 @@ int WSAAPI wsa_send_msg_offline(SOCKET s, LPWSAMSG msg, DWORD flags, LPDWORD byt
         return SOCKET_ERROR;
     }
     return real_fn(s, msg, flags, bytes_sent, overlapped, completion);
+#else
+    (void)overlapped;
+    (void)completion;
+    if (!msg) {
+        set_wsa_error(WSAEINVAL);
+        return SOCKET_ERROR;
+    }
+    return linux_send_buffers(s, msg->lpBuffers, msg->dwBufferCount, bytes_sent, static_cast<int>(flags), msg->name,
+                              msg->namelen);
+#endif
 }
 
 int WSAAPI bind_offline(SOCKET s, const sockaddr* name, int namelen) {
@@ -496,12 +613,20 @@ int WSAAPI bind_offline(SOCKET s, const sockaddr* name, int namelen) {
         set_wsa_error(WSAEINVAL);
         return SOCKET_ERROR;
     }
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, const sockaddr*, int);
     static Fn real_fn = host_proc<Fn>("bind");
     if (!real_fn) {
         set_wsa_error(WSAEADDRNOTAVAIL);
         return SOCKET_ERROR;
     }
+#else
+    const auto real_fn = [](SOCKET sock, const sockaddr* addr, int len) {
+        const int rc = ::bind(static_cast<int>(sock), addr, static_cast<socklen_t>(len));
+        if (rc != 0) set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+        return rc;
+    };
+#endif
 
     if (name->sa_family == AF_INET && namelen >= static_cast<int>(sizeof(sockaddr_in))) {
         sockaddr_in v4{};
@@ -558,6 +683,7 @@ int refuse_multicast_join(const char* op, int level, int optname) {
 
 int WSAAPI setsockopt_offline(SOCKET s, int level, int optname, const char* optval, int optlen) {
     if (is_multicast_join(level, optname)) return refuse_multicast_join("setsockopt", level, optname);
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, int, int, const char*, int);
     static Fn real_fn = host_proc<Fn>("setsockopt");
     if (!real_fn) {
@@ -565,6 +691,11 @@ int WSAAPI setsockopt_offline(SOCKET s, int level, int optname, const char* optv
         return SOCKET_ERROR;
     }
     return real_fn(s, level, optname, optval, optlen);
+#else
+    const int rc = ::setsockopt(static_cast<int>(s), level, optname, optval, static_cast<socklen_t>(optlen));
+    if (rc != 0) set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+    return rc;
+#endif
 }
 
 // wsock32.dll's setsockopt is its own export, not a forwarder: it takes the Winsock 1.1 IPPROTO_IP numbers, maps
@@ -575,6 +706,7 @@ int WSAAPI wsock32_setsockopt_offline(SOCKET s, int level, int optname, const ch
     if (is_multicast_join(level, optname) || (level == IPPROTO_IP && optname == kWinsock1AddMembership)) {
         return refuse_multicast_join("wsock32 setsockopt", level, optname);
     }
+#ifdef _WIN32
     using Fn = int(WSAAPI*)(SOCKET, int, int, const char*, int);
     static HMODULE host_wsock32 = LoadLibraryExW(L"wsock32.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     static Fn real_fn = host_wsock32 ? reinterpret_cast<Fn>(GetProcAddress(host_wsock32, "setsockopt")) : nullptr;
@@ -583,6 +715,13 @@ int WSAAPI wsock32_setsockopt_offline(SOCKET s, int level, int optname, const ch
         return SOCKET_ERROR;
     }
     return real_fn(s, level, optname, optval, optlen);
+#else
+    // Winsock 1.1 IP_TTL is 7; map to host IP_TTL.
+    if (level == IPPROTO_IP && optname == 7) optname = IP_TTL;
+    const int rc = ::setsockopt(static_cast<int>(s), level, optname, optval, static_cast<socklen_t>(optlen));
+    if (rc != 0) set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+    return rc;
+#endif
 }
 
 // WSAJoinLeaf joins a multipoint session; a group address is never loopback, so in practice every join is refused.
@@ -594,6 +733,7 @@ SOCKET WSAAPI wsa_join_leaf_offline(SOCKET s, const sockaddr* name, int namelen,
         return INVALID_SOCKET;
     }
     if (!bind_loopback_if_unbound(s, name)) return INVALID_SOCKET;
+#ifdef _WIN32
     using Fn = SOCKET(WSAAPI*)(SOCKET, const sockaddr*, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS, DWORD);
     static Fn real_fn = host_proc<Fn>("WSAJoinLeaf");
     if (!real_fn) {
@@ -601,6 +741,15 @@ SOCKET WSAAPI wsa_join_leaf_offline(SOCKET s, const sockaddr* name, int namelen,
         return INVALID_SOCKET;
     }
     return real_fn(s, name, namelen, caller_data, callee_data, sqos, gqos, flags);
+#else
+    (void)caller_data;
+    (void)callee_data;
+    (void)sqos;
+    (void)gqos;
+    (void)flags;
+    set_wsa_error(WSAENETUNREACH);
+    return INVALID_SOCKET;
+#endif
 }
 
 // ---- Name resolution shims ----
@@ -612,6 +761,7 @@ INT WSAAPI getaddrinfo_offline(PCSTR node, PCSTR service, const ADDRINFOA* hints
         set_wsa_error(WSAHOST_NOT_FOUND);
         return WSAHOST_NOT_FOUND;
     }
+#ifdef _WIN32
     using Fn = INT(WSAAPI*)(PCSTR, PCSTR, const ADDRINFOA*, PADDRINFOA*);
     static Fn real_fn = host_proc<Fn>("getaddrinfo");
     if (!real_fn) {
@@ -619,6 +769,10 @@ INT WSAAPI getaddrinfo_offline(PCSTR node, PCSTR service, const ADDRINFOA* hints
         return WSAHOST_NOT_FOUND;
     }
     return real_fn(lookup_node_a(node, hints ? hints->ai_family : AF_UNSPEC, hints ? hints->ai_flags : 0), service, hints, result);
+#else
+    return ::getaddrinfo(lookup_node_a(node, hints ? hints->ai_family : AF_UNSPEC, hints ? hints->ai_flags : 0),
+                         service, hints, result);
+#endif
 }
 
 INT WSAAPI get_addr_info_w_offline(PCWSTR node, PCWSTR service, const ADDRINFOW* hints, PADDRINFOW* result) {
@@ -628,6 +782,7 @@ INT WSAAPI get_addr_info_w_offline(PCWSTR node, PCWSTR service, const ADDRINFOW*
         set_wsa_error(WSAHOST_NOT_FOUND);
         return WSAHOST_NOT_FOUND;
     }
+#ifdef _WIN32
     using Fn = INT(WSAAPI*)(PCWSTR, PCWSTR, const ADDRINFOW*, PADDRINFOW*);
     static Fn real_fn = host_proc<Fn>("GetAddrInfoW");
     if (!real_fn) {
@@ -635,6 +790,10 @@ INT WSAAPI get_addr_info_w_offline(PCWSTR node, PCWSTR service, const ADDRINFOW*
         return WSAHOST_NOT_FOUND;
     }
     return real_fn(lookup_node_w(node, hints ? hints->ai_family : AF_UNSPEC, hints ? hints->ai_flags : 0), service, hints, result);
+#else
+    return linux_get_addr_info_w(lookup_node_w(node, hints ? hints->ai_family : AF_UNSPEC, hints ? hints->ai_flags : 0),
+                                 service, hints, result);
+#endif
 }
 
 INT WSAAPI get_addr_info_ex_a_offline(PCSTR name, PCSTR service, DWORD ns, LPGUID nsp_id, const ADDRINFOEXA* hints,
@@ -647,6 +806,7 @@ INT WSAAPI get_addr_info_ex_a_offline(PCSTR name, PCSTR service, DWORD ns, LPGUI
         set_wsa_error(WSAHOST_NOT_FOUND);
         return WSAHOST_NOT_FOUND;
     }
+#ifdef _WIN32
     using Fn = INT(WSAAPI*)(PCSTR, PCSTR, DWORD, LPGUID, const ADDRINFOEXA*, PADDRINFOEXA*, timeval*, LPOVERLAPPED,
                             LPLOOKUPSERVICE_COMPLETION_ROUTINE, LPHANDLE);
     static Fn real_fn = host_proc<Fn>("GetAddrInfoExA");
@@ -655,6 +815,11 @@ INT WSAAPI get_addr_info_ex_a_offline(PCSTR name, PCSTR service, DWORD ns, LPGUI
         return WSAHOST_NOT_FOUND;
     }
     return real_fn(lookup_node_a(name, hints ? hints->ai_family : AF_UNSPEC, hints ? hints->ai_flags : 0), service, ns, nsp_id, hints, result, timeout, overlapped, completion, cancel_handle);
+#else
+    (void)service; (void)ns; (void)nsp_id; (void)hints; (void)timeout; (void)overlapped; (void)completion;
+    set_wsa_error(WSAHOST_NOT_FOUND);
+    return WSAHOST_NOT_FOUND;
+#endif
 }
 
 INT WSAAPI get_addr_info_ex_w_offline(PCWSTR name, PCWSTR service, DWORD ns, LPGUID nsp_id, const ADDRINFOEXW* hints,
@@ -667,6 +832,7 @@ INT WSAAPI get_addr_info_ex_w_offline(PCWSTR name, PCWSTR service, DWORD ns, LPG
         set_wsa_error(WSAHOST_NOT_FOUND);
         return WSAHOST_NOT_FOUND;
     }
+#ifdef _WIN32
     using Fn = INT(WSAAPI*)(PCWSTR, PCWSTR, DWORD, LPGUID, const ADDRINFOEXW*, PADDRINFOEXW*, timeval*, LPOVERLAPPED,
                             LPLOOKUPSERVICE_COMPLETION_ROUTINE, LPHANDLE);
     static Fn real_fn = host_proc<Fn>("GetAddrInfoExW");
@@ -675,6 +841,11 @@ INT WSAAPI get_addr_info_ex_w_offline(PCWSTR name, PCWSTR service, DWORD ns, LPG
         return WSAHOST_NOT_FOUND;
     }
     return real_fn(const_cast<PWSTR>(lookup_node_w(name, hints ? hints->ai_family : AF_UNSPEC, hints ? hints->ai_flags : 0)), service, ns, nsp_id, hints, result, timeout, overlapped, completion, cancel_handle);
+#else
+    (void)service; (void)ns; (void)nsp_id; (void)hints; (void)timeout; (void)overlapped; (void)completion;
+    set_wsa_error(WSAHOST_NOT_FOUND);
+    return WSAHOST_NOT_FOUND;
+#endif
 }
 
 hostent* WSAAPI gethostbyname_offline(const char* name) {
@@ -683,6 +854,7 @@ hostent* WSAAPI gethostbyname_offline(const char* name) {
         set_wsa_error(WSAHOST_NOT_FOUND);
         return nullptr;
     }
+#ifdef _WIN32
     using Fn = hostent*(WSAAPI*)(const char*);
     static Fn real_fn = host_proc<Fn>("gethostbyname");
     if (!real_fn) {
@@ -690,6 +862,11 @@ hostent* WSAAPI gethostbyname_offline(const char* name) {
         return nullptr;
     }
     return real_fn(lookup_node_a(name, AF_INET));  // IPv4 only
+#else
+    hostent* h = ::gethostbyname(lookup_node_a(name, AF_INET));
+    if (!h) set_wsa_error(WSAHOST_NOT_FOUND);
+    return h;
+#endif
 }
 
 bool is_loopback_raw_addr(const char* addr, int len, int type) {
@@ -709,6 +886,7 @@ hostent* WSAAPI gethostbyaddr_offline(const char* addr, int len, int type) {
         set_wsa_error(WSAHOST_NOT_FOUND);
         return nullptr;
     }
+#ifdef _WIN32
     using Fn = hostent*(WSAAPI*)(const char*, int, int);
     static Fn real_fn = host_proc<Fn>("gethostbyaddr");
     if (!real_fn) {
@@ -716,6 +894,11 @@ hostent* WSAAPI gethostbyaddr_offline(const char* addr, int len, int type) {
         return nullptr;
     }
     return real_fn(addr, len, type);
+#else
+    hostent* h = ::gethostbyaddr(addr, static_cast<socklen_t>(len), type);
+    if (!h) set_wsa_error(WSAHOST_NOT_FOUND);
+    return h;
+#endif
 }
 
 HANDLE WSAAPI wsa_async_get_host_by_name_offline(HWND hWnd, u_int wMsg, const char* name, char* buf, int buflen) {
@@ -724,6 +907,7 @@ HANDLE WSAAPI wsa_async_get_host_by_name_offline(HWND hWnd, u_int wMsg, const ch
         set_wsa_error(WSAHOST_NOT_FOUND);
         return nullptr;
     }
+#ifdef _WIN32
     using Fn = HANDLE(WSAAPI*)(HWND, u_int, const char*, char*, int);
     static Fn real_fn = host_proc<Fn>("WSAAsyncGetHostByName");
     if (!real_fn) {
@@ -731,6 +915,11 @@ HANDLE WSAAPI wsa_async_get_host_by_name_offline(HWND hWnd, u_int wMsg, const ch
         return nullptr;
     }
     return real_fn(hWnd, wMsg, lookup_node_a(name, AF_INET), buf, buflen);
+#else
+    (void)hWnd; (void)wMsg; (void)buf; (void)buflen;
+    set_wsa_error(WSAHOST_NOT_FOUND);
+    return nullptr;
+#endif
 }
 
 HANDLE WSAAPI wsa_async_get_host_by_addr_offline(HWND hWnd, u_int wMsg, const char* addr, int len, int type,
@@ -740,6 +929,7 @@ HANDLE WSAAPI wsa_async_get_host_by_addr_offline(HWND hWnd, u_int wMsg, const ch
         set_wsa_error(WSAHOST_NOT_FOUND);
         return nullptr;
     }
+#ifdef _WIN32
     using Fn = HANDLE(WSAAPI*)(HWND, u_int, const char*, int, int, char*, int);
     static Fn real_fn = host_proc<Fn>("WSAAsyncGetHostByAddr");
     if (!real_fn) {
@@ -747,6 +937,11 @@ HANDLE WSAAPI wsa_async_get_host_by_addr_offline(HWND hWnd, u_int wMsg, const ch
         return nullptr;
     }
     return real_fn(hWnd, wMsg, addr, len, type, buf, buflen);
+#else
+    (void)hWnd; (void)wMsg; (void)buf; (void)buflen;
+    set_wsa_error(WSAHOST_NOT_FOUND);
+    return nullptr;
+#endif
 }
 
 INT WSAAPI getnameinfo_offline(const sockaddr* sa, socklen_t salen, PCHAR host, DWORD host_size, PCHAR serv,
@@ -759,6 +954,7 @@ INT WSAAPI getnameinfo_offline(const sockaddr* sa, socklen_t salen, PCHAR host, 
         }
         flags |= NI_NUMERICHOST;
     }
+#ifdef _WIN32
     using Fn = INT(WSAAPI*)(const sockaddr*, socklen_t, PCHAR, DWORD, PCHAR, DWORD, INT);
     static Fn real_fn = host_proc<Fn>("getnameinfo");
     if (!real_fn) {
@@ -766,6 +962,11 @@ INT WSAAPI getnameinfo_offline(const sockaddr* sa, socklen_t salen, PCHAR host, 
         return WSAHOST_NOT_FOUND;
     }
     return real_fn(sa, salen, host, host_size, serv, serv_size, flags);
+#else
+    const int rc = ::getnameinfo(sa, salen, host, host_size, serv, serv_size, flags);
+    if (rc != 0) set_wsa_error(WSAHOST_NOT_FOUND);
+    return rc;
+#endif
 }
 
 INT WSAAPI get_name_info_w_offline(const sockaddr* sa, socklen_t salen, PWCHAR host, DWORD host_size, PWCHAR serv,
@@ -778,6 +979,7 @@ INT WSAAPI get_name_info_w_offline(const sockaddr* sa, socklen_t salen, PWCHAR h
         }
         flags |= NI_NUMERICHOST;
     }
+#ifdef _WIN32
     using Fn = INT(WSAAPI*)(const sockaddr*, socklen_t, PWCHAR, DWORD, PWCHAR, DWORD, INT);
     static Fn real_fn = host_proc<Fn>("GetNameInfoW");
     if (!real_fn) {
@@ -785,6 +987,19 @@ INT WSAAPI get_name_info_w_offline(const sockaddr* sa, socklen_t salen, PWCHAR h
         return WSAHOST_NOT_FOUND;
     }
     return real_fn(sa, salen, host, host_size, serv, serv_size, flags);
+#else
+    char hbuf[NI_MAXHOST]{};
+    char sbuf[NI_MAXSERV]{};
+    const int rc = ::getnameinfo(sa, salen, host ? hbuf : nullptr, host ? sizeof(hbuf) : 0,
+                                 serv ? sbuf : nullptr, serv ? sizeof(sbuf) : 0, flags);
+    if (rc != 0) {
+        set_wsa_error(WSAHOST_NOT_FOUND);
+        return rc;
+    }
+    if (host && host_size > 0) MultiByteToWideChar(CP_UTF8, 0, hbuf, -1, host, static_cast<int>(host_size));
+    if (serv && serv_size > 0) MultiByteToWideChar(CP_UTF8, 0, sbuf, -1, serv, static_cast<int>(serv_size));
+    return 0;
+#endif
 }
 
 // ---- Name-service queries (WSALookupServiceBegin) ----
@@ -808,6 +1023,7 @@ int WSAAPI wsa_lookup_service_begin_w_offline(LPWSAQUERYSETW restrictions, DWORD
 
 // ---- WSAIoctl extension-function interception (ConnectEx / WSASendMsg) ----
 
+#ifdef _WIN32
 // The provider's own extension function for `s`. Asked per socket: each Winsock provider has its own pointers.
 template <typename Fn>
 Fn host_extension(SOCKET s, const GUID& guid) {
@@ -823,6 +1039,7 @@ Fn host_extension(SOCKET s, const GUID& guid) {
         return nullptr;
     return fn;
 }
+#endif
 
 BOOL PASCAL connect_ex_offline(SOCKET s, const sockaddr* name, int namelen, PVOID send_buf, DWORD send_len,
                                LPDWORD bytes_sent, LPOVERLAPPED overlapped) {
@@ -831,6 +1048,7 @@ BOOL PASCAL connect_ex_offline(SOCKET s, const sockaddr* name, int namelen, PVOI
         set_wsa_error(WSAENETUNREACH);
         return FALSE;
     }
+#ifdef _WIN32
     static constexpr GUID kConnectExGuid = WSAID_CONNECTEX;
     LPFN_CONNECTEX real_fn = host_extension<LPFN_CONNECTEX>(s, kConnectExGuid);
     if (!real_fn) {
@@ -838,6 +1056,25 @@ BOOL PASCAL connect_ex_offline(SOCKET s, const sockaddr* name, int namelen, PVOI
         return FALSE;
     }
     return real_fn(s, name, namelen, send_buf, send_len, bytes_sent, overlapped);
+#else
+    const int rc = ::connect(static_cast<int>(s), name, static_cast<socklen_t>(namelen));
+    if (rc != 0) {
+        set_wsa_error(win32_compat_ws2_detail::errno_to_wsa(errno));
+        return FALSE;
+    }
+    DWORD sent = 0;
+    if (send_buf && send_len > 0) {
+        const ssize_t n = ::send(static_cast<int>(s), send_buf, send_len, 0);
+        if (n >= 0) sent = static_cast<DWORD>(n);
+    }
+    if (bytes_sent) *bytes_sent = sent;
+    if (overlapped) {
+        overlapped->Internal = 0;
+        overlapped->InternalHigh = sent;
+        if (overlapped->hEvent) SetEvent(overlapped->hEvent);
+    }
+    return TRUE;
+#endif
 }
 
 int PASCAL wsa_send_msg_ext_offline(SOCKET s, LPWSAMSG msg, DWORD flags, LPDWORD bytes_sent,
@@ -848,6 +1085,7 @@ int PASCAL wsa_send_msg_ext_offline(SOCKET s, LPWSAMSG msg, DWORD flags, LPDWORD
         return SOCKET_ERROR;
     }
     if (msg && msg->name && msg->namelen > 0 && !bind_loopback_if_unbound(s, msg->name)) return SOCKET_ERROR;
+#ifdef _WIN32
     static constexpr GUID kSendMsgGuid = WSAID_WSASENDMSG;
     LPFN_WSASENDMSG real_fn = host_extension<LPFN_WSASENDMSG>(s, kSendMsgGuid);
     if (!real_fn) {
@@ -855,6 +1093,9 @@ int PASCAL wsa_send_msg_ext_offline(SOCKET s, LPWSAMSG msg, DWORD flags, LPDWORD
         return SOCKET_ERROR;
     }
     return real_fn(s, msg, flags, bytes_sent, overlapped, completion);
+#else
+    return wsa_send_msg_offline(s, msg, flags, bytes_sent, overlapped, completion);
+#endif
 }
 
 // SIO_GET_EXTENSION_FUNCTION_POINTER for an extension the shim wraps: the caller gets `wrapped`, never the host's
@@ -896,6 +1137,7 @@ int wrap_extension_lookup(Fn real_fn, SOCKET s, DWORD io_control_code, LPVOID in
     return rc;
 }
 
+#ifdef _WIN32
 int WSAAPI wsa_ioctl_offline(SOCKET s, DWORD io_control_code, LPVOID in_buf, DWORD in_len, LPVOID out_buf,
                              DWORD out_len, LPDWORD bytes_returned, LPWSAOVERLAPPED overlapped,
                              LPWSAOVERLAPPED_COMPLETION_ROUTINE completion) {
@@ -939,6 +1181,49 @@ int WSAAPI wsa_ioctl_offline(SOCKET s, DWORD io_control_code, LPVOID in_buf, DWO
 
     return real_fn(s, io_control_code, in_buf, in_len, out_buf, out_len, bytes_returned, overlapped, completion);
 }
+#else
+int WSAAPI wsa_ioctl_offline(SOCKET s, DWORD io_control_code, LPVOID in_buf, DWORD in_len, LPVOID out_buf,
+                             DWORD out_len, LPDWORD bytes_returned, LPWSAOVERLAPPED overlapped,
+                             LPWSAOVERLAPPED_COMPLETION_ROUTINE completion) {
+    if (io_control_code == SIO_GET_MULTIPLE_EXTENSION_FUNCTION_POINTER) {
+        set_wsa_error(WSAEINVAL);
+        return SOCKET_ERROR;
+    }
+
+    if (io_control_code == SIO_GET_EXTENSION_FUNCTION_POINTER && in_buf && in_len >= sizeof(GUID)) {
+        static constexpr GUID kConnectExGuid = WSAID_CONNECTEX;
+        static constexpr GUID kSendMsgGuid = WSAID_WSASENDMSG;
+        GUID requested{};
+        std::memcpy(&requested, in_buf, sizeof(requested));
+
+        if (std::memcmp(&requested, &kConnectExGuid, sizeof(GUID)) == 0) {
+            if (!out_buf || out_len < sizeof(void*) || !bytes_returned) {
+                set_wsa_error(WSAEFAULT);
+                return SOCKET_ERROR;
+            }
+            LPFN_CONNECTEX fn = &connect_ex_offline;
+            std::memcpy(out_buf, &fn, sizeof(fn));
+            *bytes_returned = sizeof(fn);
+            win32_compat_ws2_detail::complete_sync_overlapped(s, sizeof(fn), overlapped, completion);
+            return 0;
+        }
+        if (std::memcmp(&requested, &kSendMsgGuid, sizeof(GUID)) == 0) {
+            if (!out_buf || out_len < sizeof(void*) || !bytes_returned) {
+                set_wsa_error(WSAEFAULT);
+                return SOCKET_ERROR;
+            }
+            LPFN_WSASENDMSG fn = &wsa_send_msg_ext_offline;
+            std::memcpy(out_buf, &fn, sizeof(fn));
+            *bytes_returned = sizeof(fn);
+            win32_compat_ws2_detail::complete_sync_overlapped(s, sizeof(fn), overlapped, completion);
+            return 0;
+        }
+    }
+
+    set_wsa_error(WSAEINVAL);
+    return SOCKET_ERROR;
+}
+#endif
 
 }  // namespace
 }  // namespace rt::ws2
