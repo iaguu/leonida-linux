@@ -35,8 +35,8 @@ This fork incrementally ports Leonida's Windows-only runtime shims (`runtime/shi
 | **Vulkan 1.4 / SPIR-V / GFX10 Tiling (`runtime/`)** | **333/333** CMake/Ninja targets build cleanly on GCC 14.2; **140/155** synthetic C++/Vulkan tests pass on Mesa `llvmpipe` (8 CLI harnesses, 6 hardware-feature skips, 1 `llvmpipe` texel-offset limit) |
 | **Python SPIR-V / Swizzle / CPU Suite (`tests/`)** | **87 passed, 12 skipped, 47 subtests passed** (`pytest tests/test_ab_cpu.py tests/test_ab_control_flow.py tests/test_amd_swizzle.py`) |
 | **Already Portable Shims (`runtime/shims/`)** | **7** shims with 0 `<windows.h>` deps (`d3d12_vulkan_device`, `d3d12_com`, `dxgi_com`, `d3d12_xs_pso_stream`, `d3d12_xs_rootsig`, `package_splash`, `xbox_present`) |
-| **Ported Win32 Shims (`linux-port`)** | **19 / 30** ported & tested natively on Linux (`bcrypt_rng`, `console_registry`, `appnotify`, `lifecycle`, `registry`, `xg_xs`, `winhttp_offline`, `acphal`, `xapu_queue`, `xapu_chad`, `xapu`, `chad`, `gameinput_no_sdl`, `library_loader`, `xgameruntime`, `xgameruntime_user`, `xgameruntime_store`, `xgameruntime_offline`, `xgameruntime_gamesave` + POSIX `XTaskQueue`/`XAsync` — **922+ upstream assertions passing**) |
-| **Remaining Backlog** | `file_system`/`dstorage` (2), `silent_audio`/`com_shim`/`gameinput` (3), `ws2_offline` (1), `xmem`/`d3d12_xs`/`d3d12_xs_device`/`process`/`xbox_bvh_builder` (5) — **only 11 Win32 shims left** |
+| **Ported Win32 Shims (`linux-port`)** | **20 / 30** ported & tested natively on Linux (`bcrypt_rng`, `console_registry`, `appnotify`, `lifecycle`, `registry`, `xg_xs`, `winhttp_offline`, `acphal`, `xapu_queue`, `xapu_chad`, `xapu`, `chad`, `gameinput_no_sdl`, `library_loader`, `xgameruntime`, `xgameruntime_user`, `xgameruntime_store`, `xgameruntime_offline`, `xgameruntime_gamesave`, `process` + POSIX `XTaskQueue`/`XAsync` — **922+ upstream assertions + `process_cmdline_test` passing**) |
+| **Remaining Backlog** | `silent_audio`/`com_shim`/`gameinput` (3), `ws2_offline` (1), `file_system`/`dstorage` (2), `xmem`/`d3d12_xs`/`d3d12_xs_device`/`xbox_bvh_builder` (4) — **only 10 Win32 shims left** |
 
 See [`docs/linux-port.md`](docs/linux-port.md) for the full scorecard, test matrix, and roadmap.
 
@@ -52,7 +52,7 @@ sudo apt install cmake ninja-build g++ libvulkan-dev vulkan-tools mesa-vulkan-dr
 
 # Configure & build portable core + ported Linux shims & upstream shim test suites
 cmake -S runtime -B build-linux -G Ninja -DCMAKE_BUILD_TYPE=Release -DLEONIDA_BUILD_WINDOWS_RUNTIME=OFF
-cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test
+cmake --build build-linux --target root_signature_test host_cpu_test linux_shims_block1_test linux_shims_block2_test acphal_test xapu_chad_test xapu_test chad_test gameinput_no_sdl_test xgameruntime_test xgameruntime_user_test xgameruntime_store_test xgameruntime_offline_test xgameruntime_gamesave_test process_cmdline_test
 
 # Run tests
 ./build-linux/root_signature_test
@@ -70,6 +70,7 @@ LEONIDA_INPUT_SCRIPT="0.5:a:0.2" ./build-linux/gameinput_no_sdl_test --input-scr
 ./build-linux/xgameruntime_store_test
 ./build-linux/xgameruntime_offline_test
 ./build-linux/xgameruntime_gamesave_test
+./build-linux/process_cmdline_test
 ```
 
 ---

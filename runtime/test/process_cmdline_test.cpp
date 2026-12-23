@@ -3,11 +3,14 @@
 // main.cpp passed, whatever the system code page (RT-84). The WinMain line (lpCmdLine) is the game's too, and the
 // command line and ExitProcess are served under kernelbase.dll and the API-set names as well as kernel32.dll.
 // No game files.
-#include <windows.h>
+#include "win32_compat.h"
+#ifdef _WIN32
 #include <shellapi.h>
+#include <io.h>
+#endif
 
 #include <fcntl.h>
-#include <io.h>
+#include <csignal>
 
 #include <cstdio>
 #include <cstring>
@@ -62,9 +65,11 @@ void round_trip(const std::vector<std::wstring>& args, const char* what) {
 }
 
 void check_argv_reset() {
+#ifdef _WIN32
     const int host_argc = __argc;
     char** const host_argv = __argv;
     wchar_t** const host_wargv = __wargv;
+#endif
     using Argc = int*(__cdecl*)();
     const auto count = reinterpret_cast<Argc>(rt::shims::find("ucrtbase.dll", "__p___argc"));
     auto check = [](bool ok, const char* what) {
@@ -86,7 +91,9 @@ void check_argv_reset() {
     check(configure(true, 1) == 0 && *count() == 2 && !argv() && wargv() &&
               std::wcscmp(wargv()[0], L"second.exe") == 0 && std::wcscmp(wargv()[1], L"new") == 0 && !wargv()[2],
           "the new run configures its own program name and arguments");
+#ifdef _WIN32
     check(__argc == host_argc && __argv == host_argv && __wargv == host_wargv, "host CRT argument globals are untouched");
+#endif
 }
 
 // __wargv[1] must be `want` exactly, and the narrow argv[1] its ANSI code page text (the CRT's replacement for a
@@ -193,7 +200,9 @@ void check_getmainargs_environment() {
     // First use of the wide environment in this process: set_command_line runs before anything made _wenviron.
     // main() hosts start with only the narrow table; if a toolchain change made _wenviron exist, the first-call
     // checks below no longer prove the creation path, so say so rather than pass silently.
+#ifdef _WIN32
     if (_wenviron) std::printf("note: _wenviron already exists at startup; its lazy creation is not exercised\n");
+#endif
     rt::process::set_command_line(L"game.exe", {L"-x"});
     if (_putenv_s("LEONIDA_RT136_A", "before") != 0 ||  // narrow only; the wide table is built on first use
         !env_has<wchar_t>(wide_fn, L"LEONIDA_RT136_A=before")) {
@@ -392,10 +401,16 @@ int main() {
                     _dup2(fds[1], 2);
                     _close(fds[1]);
                     setvbuf(stderr, nullptr, _IONBF, 0);
+#ifndef _WIN32
+                    const auto old_sigpipe = std::signal(SIGPIPE, SIG_IGN);
+#endif
                     SetLastError(ERROR_GEN_FAILURE);
                     set_mask(self, missing);
                     const DWORD error = GetLastError();
                     std::fflush(stderr);
+#ifndef _WIN32
+                    std::signal(SIGPIPE, old_sigpipe);
+#endif
                     _dup2(saved, 2);
                     if (error != ERROR_SUCCESS) {
                         std::fprintf(stderr, "FAIL a substituted answer left last error %lu with stderr closed, want 0\n", error);

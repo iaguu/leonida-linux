@@ -26,8 +26,13 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
+#include <dirent.h>
 #include <fcntl.h>
+#include <fnmatch.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -45,6 +50,12 @@
 inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return wcscasecmp(a, b); }
 #ifndef CALLBACK
 #define CALLBACK
+#endif
+#ifndef __cdecl
+#define __cdecl
+#endif
+#ifndef NTAPI
+#define NTAPI
 #endif
 
 using BOOL = int;
@@ -563,6 +574,34 @@ struct PosixEvent {
     PosixEvent(bool manual, bool initial) : manual_reset(manual), signaled(initial) {}
 };
 
+// Global waitable-event broadcaster so WaitForMultipleObjects wakes immediately with zero busy-wait.
+struct WaitBus {
+    std::mutex mu;
+    std::condition_variable cv;
+    uint64_t seq = 0;
+};
+inline WaitBus& wait_bus() {
+    static auto* b = new WaitBus();
+    return *b;
+}
+inline void notify_wait_bus() noexcept {
+    auto& b = wait_bus();
+    {
+        std::lock_guard<std::mutex> lock(b.mu);
+        ++b.seq;
+    }
+    b.cv.notify_all();
+}
+
+struct ThreadState {
+    std::shared_ptr<PosixEvent> event;
+    std::shared_ptr<std::atomic<DWORD>> exit_code;
+    std::atomic<bool> finished{false};
+    std::mutex pt_mu;
+    pthread_t pt{};
+    bool has_pt = false;
+};
+
 struct HandleSlot {
     std::shared_ptr<PosixEvent> event;
     std::shared_ptr<std::atomic<DWORD>> thread_exit_code;
@@ -570,7 +609,11 @@ struct HandleSlot {
     uint64_t dev = 0;
     uint64_t ino = 0;
     bool blocks_delete = false;
+    std::shared_ptr<ThreadState> thread_state;
+    void* find_state = nullptr;
 };
+
+inline thread_local std::shared_ptr<ThreadState> t_current_thread_state;
 
 struct HandleTable {
     std::mutex mu;
@@ -624,6 +667,7 @@ inline BOOL SetEvent(HANDLE h) noexcept {
     } else {
         ev->cv.notify_one();
     }
+    win32_compat_detail::notify_wait_bus();
     return TRUE;
 }
 
@@ -706,9 +750,102 @@ inline BOOL CloseHandle(HANDLE h) noexcept {
 }
 
 inline constexpr DWORD STILL_ACTIVE = 259u;
+inline constexpr DWORD STACK_SIZE_PARAM_IS_A_RESERVATION = 0x00010000u;
+inline constexpr DWORD MAXIMUM_WAIT_OBJECTS = 64u;
 using LPTHREAD_START_ROUTINE = DWORD(WINAPI*)(LPVOID);
 
-inline HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE start, LPVOID param, DWORD,
+inline DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wait_all, DWORD timeout_ms) noexcept {
+    if (count == 0 || count > MAXIMUM_WAIT_OBJECTS || !handles) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return WAIT_FAILED;
+    }
+    std::shared_ptr<win32_compat_detail::PosixEvent> evs[MAXIMUM_WAIT_OBJECTS];
+    for (DWORD i = 0; i < count; ++i) {
+        evs[i] = win32_compat_detail::lookup_event(handles[i]);
+        if (!evs[i]) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
+    }
+    const auto deadline = (timeout_ms == INFINITE)
+                              ? std::chrono::steady_clock::time_point::max()
+                              : std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    auto& bus = win32_compat_detail::wait_bus();
+    for (;;) {
+        uint64_t snap = 0;
+        {
+            std::lock_guard<std::mutex> lock(bus.mu);
+            snap = bus.seq;
+        }
+        if (wait_all) {
+            bool all_ok = true;
+            for (DWORD i = 0; i < count; ++i) {
+                std::lock_guard<std::mutex> elock(evs[i]->mu);
+                if (!evs[i]->signaled) {
+                    all_ok = false;
+                    break;
+                }
+            }
+            if (all_ok) {
+                for (DWORD i = 0; i < count; ++i) {
+                    std::lock_guard<std::mutex> elock(evs[i]->mu);
+                    if (!evs[i]->manual_reset) evs[i]->signaled = false;
+                }
+                return WAIT_OBJECT_0;
+            }
+        } else {
+            for (DWORD i = 0; i < count; ++i) {
+                std::lock_guard<std::mutex> elock(evs[i]->mu);
+                if (evs[i]->signaled) {
+                    if (!evs[i]->manual_reset) evs[i]->signaled = false;
+                    return WAIT_OBJECT_0 + i;
+                }
+            }
+        }
+        if (timeout_ms == 0) return WAIT_TIMEOUT;
+        std::unique_lock<std::mutex> lock(bus.mu);
+        if (bus.seq != snap) continue;
+        if (timeout_ms == INFINITE) {
+            bus.cv.wait(lock, [&] { return bus.seq != snap; });
+        } else {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) return WAIT_TIMEOUT;
+            bus.cv.wait_until(lock, deadline, [&] { return bus.seq != snap; });
+            if (bus.seq == snap && std::chrono::steady_clock::now() >= deadline) return WAIT_TIMEOUT;
+        }
+    }
+}
+
+namespace win32_compat_detail {
+struct PthreadStartPack {
+    LPTHREAD_START_ROUTINE start;
+    LPVOID param;
+    std::shared_ptr<ThreadState> state;
+};
+
+inline void finish_thread_state(const std::shared_ptr<ThreadState>& st, DWORD rc) noexcept {
+    bool expected = false;
+    if (!st->finished.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+    st->exit_code->store(rc, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(st->event->mu);
+        st->event->signaled = true;
+    }
+    st->event->cv.notify_all();
+    notify_wait_bus();
+}
+
+inline void* pthread_trampoline(void* arg) {
+    std::unique_ptr<PthreadStartPack> pack(static_cast<PthreadStartPack*>(arg));
+    t_current_thread_state = pack->state;
+    const DWORD rc = pack->start(pack->param);
+    finish_thread_state(pack->state, rc);
+    t_current_thread_state.reset();
+    return nullptr;
+}
+}  // namespace win32_compat_detail
+
+inline HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T stack_size, LPTHREAD_START_ROUTINE start, LPVOID param, DWORD,
                            LPDWORD out_tid) noexcept {
     if (!start) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -716,33 +853,75 @@ inline HANDLE CreateThread(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE
     }
     auto ev = std::make_shared<win32_compat_detail::PosixEvent>(true, false);
     auto code = std::make_shared<std::atomic<DWORD>>(STILL_ACTIVE);
+    auto st = std::make_shared<win32_compat_detail::ThreadState>();
+    st->event = ev;
+    st->exit_code = code;
+
     auto* slot = new (std::nothrow) win32_compat_detail::HandleSlot{ev, code};
     if (!slot) {
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return nullptr;
     }
+    slot->thread_state = st;
+
+    auto* pack = new (std::nothrow) win32_compat_detail::PthreadStartPack{start, param, st};
+    if (!pack) {
+        delete slot;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    if (stack_size > 0) {
+        const size_t min_stack = 64u * 1024u;
+        const size_t want = stack_size < min_stack ? min_stack : stack_size;
+        pthread_attr_setstacksize(&attr, want);
+    }
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+
     {
         auto& tbl = win32_compat_detail::handle_table();
         std::lock_guard<std::mutex> lock(tbl.mu);
         tbl.live.insert(slot);
     }
-    if (out_tid) *out_tid = 0;
-    try {
-        std::thread([start, param, ev, code]() {
-            const DWORD rc = start(param);
-            code->store(rc, std::memory_order_release);
-            {
-                std::lock_guard<std::mutex> lock(ev->mu);
-                ev->signaled = true;
-            }
-            ev->cv.notify_all();
-        }).detach();
-    } catch (...) {
+
+    pthread_t pt{};
+    int rc = 0;
+    {
+        std::lock_guard<std::mutex> ptl(st->pt_mu);
+        rc = ::pthread_create(&pt, &attr, &win32_compat_detail::pthread_trampoline, pack);
+        if (rc == 0) {
+            st->pt = pt;
+            st->has_pt = true;
+        }
+    }
+    pthread_attr_destroy(&attr);
+    if (rc != 0) {
+        delete pack;
         CloseHandle(slot);
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return nullptr;
     }
+    if (out_tid) *out_tid = 0;
     return slot;
+}
+
+// Not noexcept: glibc implements pthread_exit via abi::__forced_unwind, which triggers std::terminate if ExitThread is noexcept.
+[[noreturn]] inline void ExitThread(DWORD exit_code) {
+    if (auto st = win32_compat_detail::t_current_thread_state) {
+        win32_compat_detail::finish_thread_state(st, exit_code);
+        win32_compat_detail::t_current_thread_state.reset();
+    }
+    ::pthread_exit(nullptr);
+}
+
+[[noreturn]] inline void ExitProcess(UINT exit_code) noexcept {
+    std::_Exit(static_cast<int>(exit_code));
+}
+
+inline HANDLE GetCurrentThread() noexcept {
+    return reinterpret_cast<HANDLE>(static_cast<intptr_t>(-2));
 }
 
 inline BOOL GetExitCodeThread(HANDLE h, LPDWORD out_code) noexcept {
@@ -1611,6 +1790,481 @@ inline BOOL FlushInstructionCache(HANDLE, LPCVOID addr, SIZE_T size) noexcept {
         __builtin___clear_cache(begin, begin + size);
     }
     return TRUE;
+}
+
+// ---- Process/Thread affinity, FindFirstFileExW, Temp/ACP, CommandLineToArgvW & POSIX env (Block 5A) -------------
+
+inline constexpr DWORD DLL_PROCESS_DETACH = 0;
+inline constexpr LSTATUS ERROR_GEN_FAILURE = 31;
+inline constexpr LSTATUS ERROR_NO_DATA = 232;
+inline constexpr DWORD ERROR_NO_MORE_FILES = 18;
+inline constexpr int _O_BINARY = 0;
+
+using KAFFINITY = ULONG_PTR;
+using PDWORD_PTR = DWORD_PTR*;
+using PTP_POOL = void*;
+
+struct GROUP_AFFINITY {
+    KAFFINITY Mask;
+    WORD Group;
+    WORD Reserved[3];
+};
+using PGROUP_AFFINITY = GROUP_AFFINITY*;
+
+namespace win32_compat_detail {
+inline DWORD_PTR cpuset_to_mask(const cpu_set_t& set) noexcept {
+    DWORD_PTR mask = 0;
+    const size_t bits = sizeof(DWORD_PTR) * 8;
+    for (size_t cpu = 0; cpu < bits && cpu < CPU_SETSIZE; ++cpu) {
+        if (CPU_ISSET(cpu, &set)) mask |= (DWORD_PTR{1} << cpu);
+    }
+    return mask;
+}
+inline void mask_to_cpuset(DWORD_PTR mask, cpu_set_t& set) noexcept {
+    CPU_ZERO(&set);
+    const size_t bits = sizeof(DWORD_PTR) * 8;
+    for (size_t cpu = 0; cpu < bits && cpu < CPU_SETSIZE; ++cpu) {
+        if (mask & (DWORD_PTR{1} << cpu)) CPU_SET(cpu, &set);
+    }
+}
+inline bool resolve_pthread(HANDLE h, pthread_t& out) noexcept {
+    if (h == GetCurrentThread()) {
+        out = ::pthread_self();
+        return true;
+    }
+    if (!h || h == INVALID_HANDLE_VALUE) return false;
+    auto& tbl = handle_table();
+    std::lock_guard<std::mutex> lock(tbl.mu);
+    auto* slot = static_cast<HandleSlot*>(h);
+    auto it = tbl.live.find(slot);
+    if (it == tbl.live.end() || !(*it)->thread_state) return false;
+    auto st = (*it)->thread_state;
+    if (st->finished.load(std::memory_order_acquire)) return false;
+    std::lock_guard<std::mutex> ptl(st->pt_mu);
+    if (!st->has_pt) return false;
+    out = st->pt;
+    return true;
+}
+inline DWORD_PTR initial_process_mask() noexcept {
+    static const DWORD_PTR s_sys = [] {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        if (::sched_getaffinity(0, sizeof(set), &set) != 0) return DWORD_PTR{1};
+        const DWORD_PTR m = cpuset_to_mask(set);
+        return m ? m : DWORD_PTR{1};
+    }();
+    return s_sys;
+}
+}  // namespace win32_compat_detail
+
+inline WORD GetActiveProcessorGroupCount() noexcept { return 1; }
+
+inline BOOL GetProcessAffinityMask(HANDLE proc, PDWORD_PTR proc_mask, PDWORD_PTR sys_mask) noexcept {
+    if (proc != GetCurrentProcess() || !proc_mask || !sys_mask) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (::sched_getaffinity(0, sizeof(set), &set) != 0) {
+        SetLastError(ERROR_GEN_FAILURE);
+        return FALSE;
+    }
+    *proc_mask = win32_compat_detail::cpuset_to_mask(set);
+    *sys_mask = win32_compat_detail::initial_process_mask();
+    return TRUE;
+}
+
+inline BOOL SetProcessAffinityMask(HANDLE proc, DWORD_PTR mask) noexcept {
+    if (proc != GetCurrentProcess()) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    DWORD_PTR sys = win32_compat_detail::initial_process_mask();
+    if (mask == 0 || (mask & ~sys) != 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    cpu_set_t set;
+    win32_compat_detail::mask_to_cpuset(mask, set);
+    if (::sched_setaffinity(0, sizeof(set), &set) != 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+inline DWORD_PTR SetThreadAffinityMask(HANDLE thread, DWORD_PTR mask) noexcept {
+    pthread_t pt{};
+    if (!win32_compat_detail::resolve_pthread(thread, pt)) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    DWORD_PTR proc_mask = 0, sys_mask = 0;
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask)) return 0;
+    if (mask == 0 || (mask & ~proc_mask) != 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    cpu_set_t old_set;
+    CPU_ZERO(&old_set);
+    if (::pthread_getaffinity_np(pt, sizeof(old_set), &old_set) != 0) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    const DWORD_PTR prev = win32_compat_detail::cpuset_to_mask(old_set);
+    cpu_set_t new_set;
+    win32_compat_detail::mask_to_cpuset(mask, new_set);
+    if (::pthread_setaffinity_np(pt, sizeof(new_set), &new_set) != 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return prev;
+}
+
+inline BOOL GetThreadGroupAffinity(HANDLE thread, PGROUP_AFFINITY aff) noexcept {
+    if (!aff) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    pthread_t pt{};
+    if (!win32_compat_detail::resolve_pthread(thread, pt)) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (::pthread_getaffinity_np(pt, sizeof(set), &set) != 0) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    std::memset(aff, 0, sizeof(*aff));
+    aff->Group = 0;
+    aff->Mask = win32_compat_detail::cpuset_to_mask(set);
+    return TRUE;
+}
+
+inline BOOL SetThreadGroupAffinity(HANDLE thread, const GROUP_AFFINITY* req, PGROUP_AFFINITY prev) noexcept {
+    if (!req) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (req->Group != 0) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const DWORD_PTR old = SetThreadAffinityMask(thread, req->Mask);
+    if (!old) return FALSE;
+    if (prev) {
+        std::memset(prev, 0, sizeof(*prev));
+        prev->Group = 0;
+        prev->Mask = old;
+    }
+    return TRUE;
+}
+
+inline UINT GetACP() noexcept { return CP_UTF8; }
+
+inline DWORD GetTempPathW(DWORD buf_len, LPWSTR buf) noexcept {
+    const char* raw = std::getenv("TMPDIR");
+    if (!raw || !*raw) raw = "/tmp";
+    std::string dir(raw);
+    if (dir.back() != '/') dir.push_back('/');
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, nullptr, 0);
+    if (needed <= 0) return 0;
+    if (!buf || buf_len < static_cast<DWORD>(needed)) return static_cast<DWORD>(needed);
+    MultiByteToWideChar(CP_UTF8, 0, dir.c_str(), -1, buf, static_cast<int>(buf_len));
+    return static_cast<DWORD>(needed - 1);
+}
+
+inline int _pipe(int fds[2], unsigned int, int) noexcept { return ::pipe(fds); }
+
+inline int _putenv_s(const char* name, const char* value) noexcept {
+    if (!name || !*name) return EINVAL;
+    if (!value || !*value) return ::unsetenv(name) == 0 ? 0 : errno;
+    return ::setenv(name, value, 1) == 0 ? 0 : errno;
+}
+
+inline int _wputenv_s(const wchar_t* name, const wchar_t* value) noexcept {
+    if (!name || !*name) return EINVAL;
+    const std::string k = win32_compat_detail::wide_to_utf8_str(name);
+    if (!value || !*value) return _putenv_s(k.c_str(), "");
+    const std::string v = win32_compat_detail::wide_to_utf8_str(value);
+    return _putenv_s(k.c_str(), v.c_str());
+}
+
+inline errno_t _wgetenv_s(size_t* out_len, wchar_t* buf, size_t buf_sz, const wchar_t* name) noexcept {
+    if (!out_len || !name) return EINVAL;
+    if ((!buf && buf_sz > 0) || (buf && buf_sz == 0)) return EINVAL;
+    const std::string key = win32_compat_detail::wide_to_utf8_str(name);
+    const char* val = std::getenv(key.c_str());
+    if (!val) {
+        *out_len = 0;
+        if (buf && buf_sz > 0) buf[0] = L'\0';
+        return 0;
+    }
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, val, -1, nullptr, 0);
+    if (needed <= 0) {
+        *out_len = 0;
+        return EINVAL;
+    }
+    *out_len = static_cast<size_t>(needed);
+    if (!buf) return 0;
+    if (buf_sz < static_cast<size_t>(needed)) {
+        buf[0] = L'\0';
+        return ERANGE;
+    }
+    MultiByteToWideChar(CP_UTF8, 0, val, -1, buf, static_cast<int>(buf_sz));
+    return 0;
+}
+
+extern "C" char** environ;
+
+namespace win32_compat_detail {
+struct WideEnvStorage {
+    std::mutex mu;
+    std::vector<std::wstring> entries;
+    std::vector<wchar_t*> ptrs;
+};
+inline wchar_t** current_linux_wenviron() {
+    static auto* s = new WideEnvStorage();
+    std::lock_guard<std::mutex> lock(s->mu);
+    s->entries.clear();
+    s->ptrs.clear();
+    if (environ) {
+        for (char** e = environ; *e; ++e) {
+            const int n = MultiByteToWideChar(CP_UTF8, 0, *e, -1, nullptr, 0);
+            std::wstring w(n > 0 ? static_cast<size_t>(n - 1) : 0, L'\0');
+            if (n > 1) MultiByteToWideChar(CP_UTF8, 0, *e, -1, w.data(), n);
+            s->entries.push_back(std::move(w));
+        }
+    }
+    s->ptrs.reserve(s->entries.size() + 1);
+    for (auto& w : s->entries) s->ptrs.push_back(w.data());
+    s->ptrs.push_back(nullptr);
+    return s->ptrs.data();
+}
+}  // namespace win32_compat_detail
+
+// ---- FindFirstFileExW / FindNextFileW / FindClose ---------------------------------------------------------------
+
+enum FINDEX_INFO_LEVELS {
+    FindExInfoStandard = 0,
+    FindExInfoBasic = 1,
+};
+
+enum FINDEX_SEARCH_OPS {
+    FindExSearchNameMatch = 0,
+};
+
+struct WIN32_FIND_DATAW {
+    DWORD dwFileAttributes;
+    FILETIME ftCreationTime;
+    FILETIME ftLastAccessTime;
+    FILETIME ftLastWriteTime;
+    DWORD nFileSizeHigh;
+    DWORD nFileSizeLow;
+    DWORD dwReserved0;
+    DWORD dwReserved1;
+    wchar_t cFileName[MAX_PATH];
+    wchar_t cAlternateFileName[14];
+};
+using LPWIN32_FIND_DATAW = WIN32_FIND_DATAW*;
+
+namespace win32_compat_detail {
+struct PosixFindState {
+    DIR* dir = nullptr;
+    std::string dir_path;
+    std::string pattern;
+};
+inline void fill_find_data(const std::string& dir_path, const char* name, WIN32_FIND_DATAW* out) noexcept {
+    std::memset(out, 0, sizeof(*out));
+    MultiByteToWideChar(CP_UTF8, 0, name, -1, out->cFileName, MAX_PATH);
+    out->cFileName[MAX_PATH - 1] = L'\0';
+    std::string full = dir_path;
+    if (!full.empty() && full.back() != '/') full.push_back('/');
+    full += name;
+    struct stat st {};
+    if (::stat(full.c_str(), &st) == 0) {
+        out->dwFileAttributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL;
+        const uint64_t ticks = 116444736000000000ULL + static_cast<uint64_t>(st.st_mtime) * 10000000ULL;
+        out->ftLastWriteTime.dwLowDateTime = static_cast<DWORD>(ticks & 0xFFFFFFFFULL);
+        out->ftLastWriteTime.dwHighDateTime = static_cast<DWORD>(ticks >> 32);
+        out->ftCreationTime = out->ftLastWriteTime;
+        out->ftLastAccessTime = out->ftLastWriteTime;
+        const uint64_t sz = static_cast<uint64_t>(st.st_size);
+        out->nFileSizeLow = static_cast<DWORD>(sz & 0xFFFFFFFFULL);
+        out->nFileSizeHigh = static_cast<DWORD>(sz >> 32);
+    } else {
+        out->dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    }
+}
+}  // namespace win32_compat_detail
+
+inline BOOL FindNextFileW(HANDLE h, LPWIN32_FIND_DATAW out) noexcept {
+    if (!h || h == INVALID_HANDLE_VALUE || !out) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    win32_compat_detail::PosixFindState* fs = nullptr;
+    {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        auto* slot = static_cast<win32_compat_detail::HandleSlot*>(h);
+        if (tbl.live.find(slot) == tbl.live.end() || !slot->find_state) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return FALSE;
+        }
+        fs = static_cast<win32_compat_detail::PosixFindState*>(slot->find_state);
+    }
+    while (struct dirent* ent = ::readdir(fs->dir)) {
+        if (::fnmatch(fs->pattern.c_str(), ent->d_name, FNM_CASEFOLD) == 0) {
+            win32_compat_detail::fill_find_data(fs->dir_path, ent->d_name, out);
+            return TRUE;
+        }
+    }
+    SetLastError(ERROR_NO_MORE_FILES);
+    return FALSE;
+}
+
+inline BOOL FindClose(HANDLE h) noexcept {
+    if (!h || h == INVALID_HANDLE_VALUE) {
+        SetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    win32_compat_detail::PosixFindState* fs = nullptr;
+    win32_compat_detail::HandleSlot* slot = nullptr;
+    {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        auto* cand = static_cast<win32_compat_detail::HandleSlot*>(h);
+        auto it = tbl.live.find(cand);
+        if (it == tbl.live.end() || !cand->find_state) {
+            SetLastError(ERROR_INVALID_HANDLE);
+            return FALSE;
+        }
+        slot = *it;
+        fs = static_cast<win32_compat_detail::PosixFindState*>(slot->find_state);
+        tbl.live.erase(it);
+    }
+    if (fs->dir) ::closedir(fs->dir);
+    delete fs;
+    delete slot;
+    return TRUE;
+}
+
+inline HANDLE FindFirstFileExW(LPCWSTR raw_pattern, FINDEX_INFO_LEVELS, LPVOID out_data, FINDEX_SEARCH_OPS, LPVOID,
+                               DWORD) noexcept {
+    if (!raw_pattern || !out_data) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    std::string pat = win32_compat_detail::wide_to_utf8_str(raw_pattern);
+    for (char& c : pat) if (c == '\\') c = '/';
+    std::string dir_path = ".";
+    std::string leaf = pat;
+    const auto slash = pat.find_last_of('/');
+    if (slash != std::string::npos) {
+        dir_path = slash == 0 ? "/" : pat.substr(0, slash);
+        leaf = pat.substr(slash + 1);
+    }
+    if (leaf == "*.*") leaf = "*";
+    DIR* dir = ::opendir(dir_path.c_str());
+    if (!dir) {
+        SetLastError(errno == ENOENT ? ERROR_PATH_NOT_FOUND : ERROR_ACCESS_DENIED);
+        return INVALID_HANDLE_VALUE;
+    }
+    auto* fs = new (std::nothrow) win32_compat_detail::PosixFindState{dir, dir_path, leaf};
+    auto* slot = new (std::nothrow) win32_compat_detail::HandleSlot{};
+    if (!fs || !slot) {
+        ::closedir(dir);
+        delete fs;
+        delete slot;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return INVALID_HANDLE_VALUE;
+    }
+    slot->find_state = fs;
+    {
+        auto& tbl = win32_compat_detail::handle_table();
+        std::lock_guard<std::mutex> lock(tbl.mu);
+        tbl.live.insert(slot);
+    }
+    if (!FindNextFileW(slot, static_cast<LPWIN32_FIND_DATAW>(out_data))) {
+        FindClose(slot);
+        SetLastError(ERROR_FILE_NOT_FOUND);
+        return INVALID_HANDLE_VALUE;
+    }
+    return slot;
+}
+
+inline HANDLE FindFirstFileW(LPCWSTR pattern, LPWIN32_FIND_DATAW out_data) noexcept {
+    return FindFirstFileExW(pattern, FindExInfoStandard, out_data, FindExSearchNameMatch, nullptr, 0);
+}
+
+inline LPWSTR* CommandLineToArgvW(LPCWSTR cmdline, int* out_argc) noexcept {
+    if (!cmdline || !out_argc) {
+        SetLastError(ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    std::vector<std::wstring> args;
+    const wchar_t* p = cmdline;
+    if (*p == L'"') {
+        ++p;
+        std::wstring a;
+        while (*p && *p != L'"') a.push_back(*p++);
+        if (*p == L'"') ++p;
+        args.push_back(std::move(a));
+    } else {
+        std::wstring a;
+        while (*p && *p != L' ' && *p != L'\t') a.push_back(*p++);
+        args.push_back(std::move(a));
+    }
+    while (*p) {
+        while (*p == L' ' || *p == L'\t') ++p;
+        if (!*p) break;
+        std::wstring a;
+        bool in_quotes = false;
+        while (*p) {
+            size_t slashes = 0;
+            while (*p == L'\\') { ++slashes; ++p; }
+            if (*p == L'"') {
+                a.append(slashes / 2, L'\\');
+                if ((slashes % 2) == 0) {
+                    in_quotes = !in_quotes;
+                } else {
+                    a.push_back(L'"');
+                }
+                ++p;
+            } else {
+                a.append(slashes, L'\\');
+                if (!*p || (!in_quotes && (*p == L' ' || *p == L'\t'))) break;
+                a.push_back(*p++);
+            }
+        }
+        args.push_back(std::move(a));
+    }
+    size_t total = (args.size() + 1) * sizeof(LPWSTR);
+    for (const auto& a : args) total += (a.size() + 1) * sizeof(wchar_t);
+    auto* mem = static_cast<unsigned char*>(std::malloc(total));
+    if (!mem) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    auto* ptrs = reinterpret_cast<LPWSTR*>(mem);
+    auto* cur = reinterpret_cast<wchar_t*>(mem + (args.size() + 1) * sizeof(LPWSTR));
+    for (size_t i = 0; i < args.size(); ++i) {
+        ptrs[i] = cur;
+        std::memcpy(cur, args[i].c_str(), (args[i].size() + 1) * sizeof(wchar_t));
+        cur += args[i].size() + 1;
+    }
+    ptrs[args.size()] = nullptr;
+    *out_argc = static_cast<int>(args.size());
+    return ptrs;
+}
+
+inline void* LocalFree(void* h) noexcept {
+    std::free(h);
+    return nullptr;
 }
 
 #endif  // _WIN32

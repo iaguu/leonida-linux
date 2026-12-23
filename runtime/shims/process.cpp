@@ -29,7 +29,7 @@
 // title can import them by: kernel32.dll (the classic import libraries), kernelbase.dll, and the API sets that the
 // umbrella libraries a GDK title links (OneCore_apiset.lib, mincore.lib) bind them to. The retail package's own DLLs
 // import ExitProcess from api-ms-win-core-processthreads-l1-1-0.dll.
-#include <windows.h>
+#include "win32_compat.h"
 
 #include <atomic>
 #include <cerrno>
@@ -475,18 +475,26 @@ wchar_t* __cdecl game_get_wide_winmain_command_line() { return after_program_nam
 // startup reads it once, before the game has other threads, and a host that edits its environment concurrently with
 // a game's startup is not covered.
 char** current_environment() {
+#ifdef _WIN32
     if (!_environ) {
         size_t size = 0;
         (void)getenv_s(&size, nullptr, 0, "LEONIDA_RT_ENV_INIT");
     }
     return _environ;
+#else
+    return environ;
+#endif
 }
 wchar_t** current_wide_environment() {
+#ifdef _WIN32
     if (!_wenviron) {
         size_t size = 0;
         (void)_wgetenv_s(&size, nullptr, 0, L"LEONIDA_RT_ENV_INIT");
     }
     return _wenviron;
+#else
+    return win32_compat_detail::current_linux_wenviron();
+#endif
 }
 
 // msvcrt.dll: int __getmainargs(int* argc, char*** argv, char*** env, int expand, void* startinfo). A nonzero

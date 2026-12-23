@@ -5648,4 +5648,13 @@ if(NOT WIN32)
     target_include_directories(${_xgr_t} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
     target_link_libraries(${_xgr_t} PRIVATE gta6rt_xtaskqueue Threads::Threads)
   endforeach()
+
+  # Block 5A: process.cpp shim (command line, argv/env, atexit, ExitThread, affinity masks)
+  add_executable(process_cmdline_test
+    test/process_cmdline_test.cpp
+    shims/process.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(process_cmdline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(process_cmdline_test PRIVATE Threads::Threads)
 endif()
