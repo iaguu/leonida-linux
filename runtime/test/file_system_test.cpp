@@ -4,9 +4,13 @@
 // the table the runtime installs rather than a private copy. It works on folders it creates in %TEMP%: a package
 // folder that stands in for the game install, an overlay folder, and a "GAME:" path in each variant.
 #include "test_temp_dir.h"
+#ifdef _WIN32
 #include <windows.h>
-
 #include <aclapi.h>
+#else
+#include "win32_compat_fs.h"
+#include <sys/wait.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -170,6 +174,7 @@ int t_drive_child(const std::wstring& package, const std::wstring& overlay) {
 
 // Runs t_drive_child in a new process of this executable on the given folders. Returns its exit code (~0u when it
 // could not be started or did not finish) and its process id in `pid`.
+#ifdef _WIN32
 DWORD run_t_drive_child(const std::filesystem::path& package, const std::filesystem::path& overlay, DWORD& pid) {
     pid = 0;
     std::wstring self(32768, L'\0');
@@ -194,6 +199,28 @@ DWORD run_t_drive_child(const std::filesystem::path& package, const std::filesys
     ::CloseHandle(process.hProcess);
     return code;
 }
+#else
+DWORD run_t_drive_child(const std::filesystem::path& package, const std::filesystem::path& overlay, DWORD& pid) {
+    pid = 0;
+    char self[4096]{};
+    const ssize_t len = ::readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (len <= 0) return ~0u;
+    self[len] = '\0';
+    const pid_t child = ::fork();
+    if (child < 0) return ~0u;
+    if (child == 0) {
+        ::SetEnvironmentVariableW(kChildPackage, package.wstring().c_str());
+        ::SetEnvironmentVariableW(kChildOverlay, overlay.wstring().c_str());
+        char* const argv[] = {self, nullptr};
+        ::execv(self, argv);
+        ::_exit(127);
+    }
+    pid = static_cast<DWORD>(child);
+    int status = 0;
+    if (::waitpid(child, &status, 0) < 0) return ~0u;
+    return WIFEXITED(status) ? static_cast<DWORD>(WEXITSTATUS(status)) : ~0u;
+}
+#endif
 
 // Denies the current user `rights` on a folder while it lives and puts the folder's old DACL back when it goes, on
 // every way out of the check. Both changes go through one handle opened before the deny. Under Wine the DACL is the
@@ -201,6 +228,7 @@ DWORD run_t_drive_child(const std::filesystem::path& package, const std::filesys
 // and Wine opens a folder with open(O_RDONLY) (server/fd.c, open_fd), which then fails with EACCES. A restore through
 // the folder's name (SetNamedSecurityInfoW) could not open it again, so the folder stayed unlistable and the closing
 // remove_all threw. Windows checks access when a handle is opened, so the handle keeps WRITE_DAC there as well.
+#ifdef _WIN32
 class FolderDeny {
 public:
     FolderDeny(const std::wstring& folder, DWORD rights) {
@@ -246,6 +274,30 @@ private:
     PSECURITY_DESCRIPTOR sd_ = nullptr;
     bool denied_ = false;
 };
+#else
+inline constexpr DWORD FILE_LIST_DIRECTORY = 0x0001u;
+class FolderDeny {
+public:
+    FolderDeny(const std::wstring& folder, DWORD) : path_(win32_compat_fs_detail::norm_utf8_w(folder.c_str())) {
+        struct stat st {};
+        if (::stat(path_.c_str(), &st) != 0) return;
+        old_mode_ = st.st_mode & 0777;
+        denied_ = (::chmod(path_.c_str(), old_mode_ & static_cast<mode_t>(~0444)) == 0);
+    }
+    FolderDeny(const FolderDeny&) = delete;
+    FolderDeny& operator=(const FolderDeny&) = delete;
+    ~FolderDeny() { restore(); }
+    bool denied() const { return denied_; }
+    bool restore() {
+        if (denied_ && ::chmod(path_.c_str(), old_mode_) == 0) denied_ = false;
+        return !denied_;
+    }
+private:
+    std::string path_;
+    mode_t old_mode_ = 0755;
+    bool denied_ = false;
+};
+#endif
 
 // Whether the host's own MoveFileW changes a file's name to the same name in another case. Windows does. Wine 11.20
 // looks the new name up without case, finds the file itself and returns success without renaming it (server/fd.c,
@@ -254,7 +306,7 @@ bool host_renames_case(const std::filesystem::path& folder) {
     write_path(folder / "case_probe.tmp", "probe");
     const BOOL moved = ::MoveFileW((folder / "case_probe.tmp").c_str(), (folder / "CASE_PROBE.TMP").c_str());
     const std::vector<std::wstring> names =
-        list(::FindFirstFileW, ::FindNextFileW, ::FindClose, (folder / "*").c_str());
+        list(::FindFirstFileW, ::FindNextFileW, ::FindClose, (folder / "*").wstring().c_str());
     ::DeleteFileW((folder / "CASE_PROBE.TMP").c_str());
     return moved && std::find(names.begin(), names.end(), std::wstring(L"CASE_PROBE.TMP")) != names.end();
 }
@@ -264,6 +316,7 @@ void run_checks(const std::filesystem::path& root);
 // Title memory committed on first touch, as xmem maps physical pages: a view of a reserve-only pagefile section whose
 // pages a vectored handler commits when user-mode code faults on them. The kernel's write in ReadFile raises no such
 // fault, so the host ReadFile fails with ERROR_NOACCESS; the shim commits the pages and reads again.
+#ifdef _WIN32
 char* g_first_touch = nullptr;
 SIZE_T g_first_touch_size = 0;
 
@@ -317,6 +370,11 @@ void check_read_file_first_touch(const std::filesystem::path& root) {
     CloseHandle(section);
     g_first_touch = nullptr;
 }
+#else
+void check_read_file_first_touch(const std::filesystem::path&) {
+    std::printf("SKIP first-touch reserve-only section test (Windows VEH/SEC_RESERVE specific)\n");
+}
+#endif
 
 }  // namespace
 
@@ -428,7 +486,7 @@ void run_checks(const std::filesystem::path& root) {
     check(attributes_w(L"GAME:\\data\\hello.txt") != INVALID_FILE_ATTRIBUTES, "GetFileAttributesW stats a package file");
     check(attributes_a("GAME:\\data\\hello.txt") != INVALID_FILE_ATTRIBUTES, "GetFileAttributesA stats a package file");
     const std::filesystem::path host_file = package / "data" / "hello.txt";
-    check(attributes_w(host_file.c_str()) != INVALID_FILE_ATTRIBUTES, "a host path is passed through unchanged");
+    check(attributes_w(host_file.wstring().c_str()) != INVALID_FILE_ATTRIBUTES, "a host path is passed through unchanged");
 
     // A write-open copies the package file into the overlay first, and the package is left alone.
     {
@@ -690,10 +748,11 @@ void run_checks(const std::filesystem::path& root) {
                 std::string native_a;
                 if (narrow) {
                     const UINT code_page = ::AreFileApisANSI() ? CP_ACP : CP_OEMCP;
-                    const int size = ::WideCharToMultiByte(code_page, 0, native_file.c_str(), -1, nullptr, 0,
+                    const std::wstring native_file_w = native_file.wstring();
+                    const int size = ::WideCharToMultiByte(code_page, 0, native_file_w.c_str(), -1, nullptr, 0,
                                                            nullptr, nullptr);
                     native_a.resize(size > 0 ? static_cast<size_t>(size) : 1);
-                    check(size > 0 && ::WideCharToMultiByte(code_page, 0, native_file.c_str(), -1, native_a.data(),
+                    check(size > 0 && ::WideCharToMultiByte(code_page, 0, native_file_w.c_str(), -1, native_a.data(),
                                                            size, nullptr, nullptr) == size,
                           "encode the native DeleteFileA control path");
                 }
@@ -1029,7 +1088,7 @@ void run_checks(const std::filesystem::path& root) {
         SetLastError(0);
         // G: and T: outside the configured roots are console aliases, even when TEMP uses that host drive.
         // Paths within the synthetic package root are explicitly host paths on every drive.
-        check(move_w(L"GAME:\\misc\\keep.txt", (package / "host.txt").c_str()) == FALSE &&
+        check(move_w(L"GAME:\\misc\\keep.txt", (package / "host.txt").wstring().c_str()) == FALSE &&
                   GetLastError() == ERROR_NOT_SAME_DEVICE,
               "a move between GAME: and a host path is refused as cross-volume");
         SetLastError(0);
@@ -1075,9 +1134,10 @@ void run_checks(const std::filesystem::path& root) {
               "CopyFileA overwrites through the overlay and leaves the package file alone");
         // Keep this host path inside a configured root too; an unqualified G:/T: path is virtual.
         const std::filesystem::path host_copy = package / "host_copy.txt";
-        check(copy_w(L"GAME:\\misc\\keep.txt", host_copy.c_str(), TRUE) != FALSE && read_path(host_copy) == "keep",
+        const std::wstring host_copy_w = host_copy.wstring();
+        check(copy_w(L"GAME:\\misc\\keep.txt", host_copy_w.c_str(), TRUE) != FALSE && read_path(host_copy) == "keep",
               "a copy from GAME: to a host path works");
-        check(copy_ex_w(host_copy.c_str(), L"GAME:\\cache\\from_host.txt", nullptr, nullptr, nullptr, COPY_FILE_FAIL_IF_EXISTS) !=
+        check(copy_ex_w(host_copy_w.c_str(), L"GAME:\\cache\\from_host.txt", nullptr, nullptr, nullptr, COPY_FILE_FAIL_IF_EXISTS) !=
                       FALSE &&
                   read_path(overlay / "cache" / "from_host.txt") == "keep",
               "CopyFileExW copies from a host path into GAME:");
@@ -1678,7 +1738,7 @@ void run_checks(const std::filesystem::path& root) {
         const std::filesystem::path base = root / "reserve";
         std::filesystem::create_directories(base / "stem");
         write_path(base / "stem-2" / "old.txt", "old");
-        DWORD error = 1;
+        unsigned long error = 1;
         const std::filesystem::path third = rt::fs::reserve_unique_dir(base, L"stem", error);
         check(third == base / "stem-3" && error == 0 && std::filesystem::is_directory(third) &&
                   std::filesystem::is_empty(third),
@@ -1700,7 +1760,13 @@ void run_checks(const std::filesystem::path& root) {
 
     // An open that writes needs its folder to exist in the title's view, and a failed open changes nothing.
     {
-        const auto overlay_has = [&](const wchar_t* name) { return std::filesystem::exists(overlay / name); };
+        const auto overlay_has = [&](const wchar_t* name) {
+            std::wstring norm(name);
+#ifndef _WIN32
+            for (auto& c : norm) if (c == L'\\') c = L'/';
+#endif
+            return std::filesystem::exists(overlay / norm);
+        };
         write_path(package / "rules" / "file.txt", "package");
         write_path(package / "rules" / "gone" / "only.txt", "package");
 
@@ -1870,10 +1936,14 @@ void run_checks(const std::filesystem::path& root) {
     // Use the explicit Win32 namespace to set up the fixtures, independently of the shim under test.
     {
         const auto extended = [](const std::filesystem::path& path) {
+#ifdef _WIN32
             const auto& native = path.native();
             if (native.starts_with(L"\\\\?\\")) return path;
             if (native.starts_with(L"\\\\")) return std::filesystem::path(L"\\\\?\\UNC\\" + native.substr(2));
             return std::filesystem::path(L"\\\\?\\" + native);
+#else
+            return path;
+#endif
         };
         const auto fixture = root / "long_paths";
         const auto long_package = fixture / "package";
@@ -1883,7 +1953,7 @@ void run_checks(const std::filesystem::path& root) {
         const auto package_dir = extended(long_package / relative);
         const auto overlay_dir = extended(long_overlay / relative);
         const auto leaf = L"pr\u00f8be.bin";
-        const std::wstring guest_dir = L"GAME:\\" + relative.native() + L"\\";
+        const std::wstring guest_dir = L"GAME:\\" + relative.wstring() + L"\\";
         const std::wstring guest_file = guest_dir + leaf;
         check((long_package / relative / leaf).native().size() > MAX_PATH,
               "the fixture resolves to a host path beyond MAX_PATH");
@@ -1951,7 +2021,7 @@ void run_checks(const std::filesystem::path& root) {
             for (const wchar_t* name : {L"mesh", L"mesh-cache", L"mesh-cache.tmp"})
                 write_path(extended(layer / subdir / name), "overlay");
             rt::fs::configure(pack, layer);
-            const auto guest = L"GAME:\\" + subdir.native() + L"\\";
+            const auto guest = L"GAME:\\" + subdir.wstring() + L"\\";
             check(delete_w((guest + L"mesh-old").c_str()), "the wildcard fixture hides an extensionless package file");
             std::vector<std::vector<std::wstring>> results;
             for (const wchar_t* mask : masks) {

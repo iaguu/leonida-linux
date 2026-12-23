@@ -46,7 +46,11 @@
 // submission of command lists.
 //
 // Header-only, so the D3D12 layer, xmem and the file shims share one state in a process without linking each other.
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "../shims/win32_compat_fs.h"
+#endif
 
 #include "guarded_copy.h"
 #include "title_frames.h"
@@ -863,11 +867,15 @@ inline void set_unguarder(Unguarder unguarder) { state().unguarder.store(unguard
 // Whether an overlapped request is still in flight. Its OVERLAPPED is the title's and may be gone by now: a read that
 // faults counts as completed (the title doesn't free an OVERLAPPED it is still waiting on).
 inline bool overlapped_pending(const OVERLAPPED* overlapped) {
+#ifdef _WIN32
     __try {  // the read is a call (src/guarded_copy.h): clang-cl does not cover an inline load without /EHa
         return guarded::read_word(&overlapped->Internal) == static_cast<ULONG_PTR>(STATUS_PENDING);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+#else
+    return overlapped && guarded::read_word(&overlapped->Internal) == static_cast<ULONG_PTR>(STATUS_PENDING);
+#endif
 }
 
 // The pinned ranges overlapping [begin, end), for the layer's refresh. Overlapped pins whose call returned and whose
@@ -966,6 +974,7 @@ namespace detail {
 // objects here: a function with __try cannot have any that need unwinding. leonida::guarded::move, not the CRT's
 // memmove: under Wine a fault inside ucrtbase never reaches this __except (src/guarded_copy.h).
 inline bool move_guarded(void* destination, const void* source, std::size_t bytes) {
+#ifdef _WIN32
     __try {
         guarded::move(destination, source, bytes);
         return true;
@@ -973,10 +982,15 @@ inline bool move_guarded(void* destination, const void* source, std::size_t byte
                                                                   : EXCEPTION_CONTINUE_SEARCH) {
         return false;
     }
+#else
+    guarded::move(destination, source, bytes);
+    return true;
+#endif
 }
 
 // An aligned 4- or 8-byte store (guarded::store32/store64) that reports an access violation the same way.
 inline bool store_guarded(void* destination, std::uint64_t value, std::size_t bytes) {
+#ifdef _WIN32
     __try {
         if (bytes == 8)
             guarded::store64(destination, value);
@@ -987,6 +1001,13 @@ inline bool store_guarded(void* destination, std::uint64_t value, std::size_t by
                                                                   : EXCEPTION_CONTINUE_SEARCH) {
         return false;
     }
+#else
+    if (bytes == 8)
+        guarded::store64(destination, value);
+    else
+        guarded::store32(destination, static_cast<std::uint32_t>(value));
+    return true;
+#endif
 }
 }  // namespace detail
 

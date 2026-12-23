@@ -23,8 +23,12 @@
 //     title cannot reach outside the package and the overlay.
 // Only images mapped by the loader see these: they are bound through the registry, the runtime's own code calls the
 // host directly.
+#ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
+#else
+#include "win32_compat_fs.h"
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -113,8 +117,16 @@ enum class Parsed { Host, Console, Refused };
 bool is_separator(wchar_t c) { return c == L'\\' || c == L'/'; }
 
 // True when `path` is `root` or lies below it, compared by name (case-insensitive, either separator).
+inline std::wstring native_w(const std::filesystem::path& p) {
+#ifdef _WIN32
+    return p.native();
+#else
+    return p.wstring();
+#endif
+}
+
 bool lies_under(const std::wstring& path, const std::filesystem::path& root) {
-    std::wstring base = lower(root.native());
+    std::wstring base = lower(native_w(root));
     for (auto& c : base) if (c == L'/') c = L'\\';
     while (!base.empty() && base.back() == L'\\') base.pop_back();
     if (base.empty()) return false;
@@ -127,6 +139,9 @@ bool lies_under(const std::wstring& path, const std::filesystem::path& root) {
 // applies the ordinary DOS path rules (including trailing dots and spaces) before the extended prefix disables
 // that normalization. The headroom is for CreateDirectoryW's shorter limit on an unprefixed directory name.
 std::filesystem::path win32_io_path(const std::filesystem::path& path) {
+#ifndef _WIN32
+    return path;
+#else
     const auto& native = path.native();
     constexpr size_t kDirectoryPathLimit = MAX_PATH - 12;
     if (native.size() < kDirectoryPathLimit || !path.is_absolute() ||
@@ -144,9 +159,14 @@ std::filesystem::path win32_io_path(const std::filesystem::path& path) {
     if (full.starts_with(L"\\\\.\\")) return path;
     if (full.starts_with(L"\\\\")) return std::filesystem::path(L"\\\\?\\UNC\\" + full.substr(2));
     return std::filesystem::path(L"\\\\?\\" + full);
+#endif
 }
 
 std::filesystem::path win32_find_path(const std::filesystem::path& path, const std::wstring& leaf) {
+#ifndef _WIN32
+    (void)leaf;
+    return path;
+#else
     if (path.native().size() < MAX_PATH) return path;
     const auto search = win32_io_path(path);
     if (search == path || !leaf.ends_with(L'.') || leaf.find_first_of(L"*?") == std::wstring::npos) return search;
@@ -164,6 +184,7 @@ std::filesystem::path win32_find_path(const std::filesystem::path& path, const s
         else if (mask[i] == L'.' && (next == L'*' || next == L'?' || next == L'<')) mask[i] = L'"';
     }
     return search.parent_path() / mask;
+#endif
 }
 
 // "G:\x" is the installed package, like "GAME:\x", and "T:\x" a scratch folder the title may write to, the way the
@@ -213,19 +234,19 @@ std::map<std::wstring, ScratchFolder> g_scratch_folders;  // keyed by the overla
 std::wstring scratch_folder(const std::filesystem::path& overlay) {
     if (overlay.empty()) return scratch_run();
     std::lock_guard lock(g_scratch_mutex);
-    ScratchFolder& folder = g_scratch_folders[lower(overlay.native())];
+    ScratchFolder& folder = g_scratch_folders[lower(native_w(overlay))];
     if (folder.name.empty() && folder.error == 0) {
         const DWORD last_error = ::GetLastError();
-        DWORD error = 0;
+        unsigned long error = 0;
         const std::filesystem::path reserved = reserve_unique_dir(overlay / kScratchDir, scratch_run(), error);
         if (reserved.empty()) {
             folder.error = error ? error : ERROR_CANNOT_MAKE;
             std::fprintf(stderr,
                          "[rt] file_system: no T: folder could be reserved below %ls (Win32 error %lu); T: paths "
                          "fail with ERROR_INVALID_NAME\n",
-                         (overlay / kScratchDir).c_str(), static_cast<unsigned long>(folder.error));
+                         native_w(overlay / kScratchDir).c_str(), static_cast<unsigned long>(folder.error));
         } else {
-            folder.name = reserved.filename().native();
+            folder.name = native_w(reserved.filename());
         }
         ::SetLastError(last_error);
     }
@@ -277,6 +298,16 @@ Parsed parse_console(const std::wstring& path, std::vector<std::wstring>& parts)
         } else if (part.find(L':') != std::wstring::npos) {
             return false;
         } else {
+#ifndef _WIN32
+            // Match Win32 trailing-dot / trailing-space stripping on literal path components (preserve wildcard masks).
+            if (part.find_first_of(L"*?") == std::wstring::npos) {
+                while (!part.empty() && (part.back() == L'.' || part.back() == L' ')) part.pop_back();
+                if (part.empty()) {
+                    part.clear();
+                    return true;
+                }
+            }
+#endif
             parts.push_back(part);
         }
         part.clear();
@@ -298,14 +329,45 @@ Parsed parse_console(const std::wstring& path, std::vector<std::wstring>& parts)
     return Parsed::Console;
 }
 
-std::filesystem::path join(const std::filesystem::path& root, const std::vector<std::wstring>& parts) {
+std::filesystem::path join(const std::filesystem::path& root, const std::vector<std::wstring>& parts,
+                           bool exact_case = false) {
     std::filesystem::path p = root;
+#ifndef _WIN32
+    // Linux filesystems are case-sensitive; match Xbox/NTFS case-insensitive lookups component by component.
+    if (!exact_case) {
+        std::error_code ec;
+        for (const auto& part : parts) {
+            std::filesystem::path direct = p / part;
+            if (std::filesystem::exists(direct, ec)) {
+                p = std::move(direct);
+                continue;
+            }
+            ec.clear();
+            bool matched = false;
+            if (std::filesystem::is_directory(p, ec)) {
+                for (auto it = std::filesystem::directory_iterator(p, ec);
+                     !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                    if (same_name(it->path().filename().wstring().c_str(), part.c_str())) {
+                        p = it->path();
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+            if (!matched) p = std::move(direct);
+        }
+        return p;
+    }
+#else
+    (void)exact_case;
+#endif
     for (const auto& part : parts) p /= part;
     return p;
 }
 
-std::filesystem::path disk_path(const std::filesystem::path& root, const std::vector<std::wstring>& parts) {
-    return win32_io_path(join(root, parts));
+std::filesystem::path disk_path(const std::filesystem::path& root, const std::vector<std::wstring>& parts,
+                                bool exact_case = false) {
+    return win32_io_path(join(root, parts, exact_case));
 }
 
 bool drive_root(const std::wstring& path, const std::vector<std::wstring>& parts) {
@@ -465,7 +527,7 @@ bool empty_in_view(const Roots& r, const std::vector<std::wstring>& parts) {
         const std::filesystem::path p = disk_path(r.overlay, parts);
         for (auto it = std::filesystem::directory_iterator(p, ec); !ec && it != std::filesystem::directory_iterator();
              it.increment(ec)) {
-            if (parts.empty() && internal_dir(it->path().filename().c_str())) continue;
+            if (parts.empty() && internal_dir(native_w(it->path().filename()).c_str())) continue;
             return false;
         }
     }
@@ -798,8 +860,8 @@ std::filesystem::path scratch_dir() {
 
 std::wstring scratch_stem() { return scratch_run(); }
 
-std::filesystem::path reserve_unique_dir(const std::filesystem::path& base, const std::wstring& stem, DWORD& error,
-                                         unsigned max_tries) {
+std::filesystem::path reserve_unique_dir(const std::filesystem::path& base, const std::wstring& stem,
+                                         unsigned long& error, unsigned max_tries) {
     error = 0;
     std::error_code ec;
     std::filesystem::create_directories(win32_io_path(base), ec);
@@ -859,6 +921,7 @@ void note_open(const char* api, LPCWSTR name, DWORD access, const void* caller) 
 // the kernel writes into them. A page that is not valid at all is left for the caller's ReadFile to refuse. No C++
 // objects here: the function has __try.
 bool touch_pages(void* buffer, DWORD size) {
+#ifdef _WIN32
     auto* p = static_cast<volatile const unsigned char*>(buffer);
     const uintptr_t first = reinterpret_cast<uintptr_t>(buffer) & ~uintptr_t{0xfff};
     const uintptr_t end = reinterpret_cast<uintptr_t>(buffer) + size;
@@ -872,6 +935,11 @@ bool touch_pages(void* buffer, DWORD size) {
         }
     }
     return all;
+#else
+    (void)buffer;
+    (void)size;
+    return true;
+#endif
 }
 
 HANDLE WINAPI create_file_w(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES attributes,
@@ -1213,12 +1281,21 @@ BOOL create_directory(LPCWSTR template_name, LPCWSTR name, LPSECURITY_ATTRIBUTES
                                        : ::CreateDirectoryW(target.c_str(), security);
     if (created) {
         // Keep markers for deleted children, which must remain hidden after the folder is recreated.
-        std::filesystem::remove(win32_io_path(marker(r.overlay, parts) / kRemovedDirMarker), ec);
+        const std::filesystem::path dir_mark = win32_io_path(marker(r.overlay, parts) / kRemovedDirMarker);
+#ifdef _WIN32
+        std::filesystem::remove(dir_mark, ec);
         if (ec) {
             const DWORD error = static_cast<DWORD>(ec.value());
             ::RemoveDirectoryW(target.c_str());
             return fail_bool(error);
         }
+#else
+        if (std::filesystem::exists(dir_mark, ec) && !::DeleteFileW(dir_mark.c_str())) {
+            const DWORD error = ::GetLastError();
+            ::RemoveDirectoryW(target.c_str());
+            return fail_bool(error);
+        }
+#endif
     }
     return created;
 }
@@ -1297,7 +1374,7 @@ BOOL WINAPI move_file_ex_w(LPCWSTR from, LPCWSTR to, DWORD flags) {
     if (drive_root(from, src) || drive_root(to, dst)) return fail_bool(ERROR_ACCESS_DENIED);
     const View from_view = view(r, src);
     if (from_view.kind == Kind::None) return fail_bool(missing_error(r, src));
-    const std::filesystem::path overlay_from = disk_path(r.overlay, src), overlay_to = disk_path(r.overlay, dst);
+    const std::filesystem::path overlay_from = disk_path(r.overlay, src), overlay_to = disk_path(r.overlay, dst, true);
     if (same_entry(src, dst)) {
         // The destination is the source, so it is not "already there". The host succeeds at a move onto the same
         // name and changes nothing, and renames when only the case differs. Here the case of a name is the overlay's
@@ -1548,8 +1625,9 @@ HRESULT WINAPI copy_file2(PCWSTR from, PCWSTR to, COPYFILE2_EXTENDED_PARAMETERS*
     const bool calls_back = parameters && parameters->pProgressRoutine;
     if (!copy_paths(from, to, fail_if_exists, source, destination, error, calls_back ? nullptr : &folder))
         return HRESULT_FROM_WIN32(error);
-    if (host) return host(source.c_str(), destination.c_str(), parameters);
-    return copy_file2_fallback(source.c_str(), destination.c_str(), parameters);
+    const std::wstring src_w = native_w(source), dst_w = native_w(destination);
+    if (host) return host(src_w.c_str(), dst_w.c_str(), parameters);
+    return copy_file2_fallback(src_w.c_str(), dst_w.c_str(), parameters);
 }
 
 BOOL WINAPI set_file_attributes_w(LPCWSTR name, DWORD attributes) {

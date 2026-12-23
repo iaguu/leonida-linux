@@ -13,7 +13,13 @@
 #include "shadow_keep.h"
 #include <cstddef>
 #include <cstdint>
+#ifdef _WIN32
 #include <intrin.h>
+#define LEONIDA_GUARDED_NOINLINE __declspec(noinline)
+#else
+#include <cstring>
+#define LEONIDA_GUARDED_NOINLINE __attribute__((noinline))
+#endif
 
 // clang-cl: no_builtin keeps the loops below from becoming CRT calls. MSVC has no such attribute (and accepts no
 // __attribute__ at all); it does not turn __movsb or a loop over volatile bytes into memcpy/memmove, so nothing is needed.
@@ -26,12 +32,17 @@
 namespace leonida::guarded {
 
 // Forward copy, REP MOVSB: the source and destination do not overlap, or the destination is below the source.
-__declspec(noinline) LEONIDA_GUARDED_NO_BUILTIN inline void copy(void* to, const void* from, std::size_t bytes) {
+LEONIDA_GUARDED_NOINLINE LEONIDA_GUARDED_NO_BUILTIN inline void copy(void* to, const void* from, std::size_t bytes) {
+#ifdef _WIN32
     __movsb(static_cast<unsigned char*>(to), static_cast<const unsigned char*>(from), bytes);
+#else
+    std::memmove(to, from, bytes);
+#endif
 }
 
 // memmove: forward when that is safe, else from the end down, byte by byte (rare: only an overlapping move upwards).
-__declspec(noinline) LEONIDA_GUARDED_NO_BUILTIN inline void move(void* to, const void* from, std::size_t bytes) {
+LEONIDA_GUARDED_NOINLINE LEONIDA_GUARDED_NO_BUILTIN inline void move(void* to, const void* from, std::size_t bytes) {
+#ifdef _WIN32
     auto* d = static_cast<volatile unsigned char*>(to);
     const auto* s = static_cast<const volatile unsigned char*>(from);
     const auto dst = reinterpret_cast<std::uintptr_t>(to), src = reinterpret_cast<std::uintptr_t>(from);
@@ -40,27 +51,38 @@ __declspec(noinline) LEONIDA_GUARDED_NO_BUILTIN inline void move(void* to, const
         return;
     }
     for (std::size_t i = bytes; i-- > 0;) d[i] = s[i];
+#else
+    std::memmove(to, from, bytes);
+#endif
 }
 
 // An aligned 32- or 64-bit store in one locked access (XCHG): a thread polling the value, or reading it with one
 // load, sees the old value or the new one, never half of each (a REP MOVSB may store byte by byte).
-__declspec(noinline) inline void store32(void* to, std::uint32_t value) {
+LEONIDA_GUARDED_NOINLINE inline void store32(void* to, std::uint32_t value) {
+#ifdef _WIN32
     _InterlockedExchange(static_cast<volatile long*>(to), static_cast<long>(value));
+#else
+    __atomic_store_n(static_cast<std::uint32_t*>(to), value, __ATOMIC_SEQ_CST);
+#endif
 }
-__declspec(noinline) inline void store64(void* to, std::uint64_t value) {
+LEONIDA_GUARDED_NOINLINE inline void store64(void* to, std::uint64_t value) {
+#ifdef _WIN32
     _InterlockedExchange64(static_cast<volatile long long*>(to), static_cast<long long>(value));
+#else
+    __atomic_store_n(static_cast<std::uint64_t*>(to), value, __ATOMIC_SEQ_CST);
+#endif
 }
 
 // One word read: for a __try that only asks whether memory still holds what it did (an OVERLAPPED the title may have
 // freed).
-__declspec(noinline) inline std::uintptr_t read_word(const void* at) {
+LEONIDA_GUARDED_NOINLINE inline std::uintptr_t read_word(const void* at) {
     return *static_cast<const volatile std::uintptr_t*>(at);
 }
 
 // Fused copy + 256-byte piece hashing for a __try frame: never inlined and no_builtin so clang-cl (/EHsc) and Wine
 // unwind any access violation on `from` into the caller's __except instead of a CRT memcpy.
 // Intentionally NOT noexcept (SEH under /EHsc).
-__declspec(noinline) LEONIDA_GUARDED_NO_BUILTIN inline void copy_and_sum_256(
+LEONIDA_GUARDED_NOINLINE LEONIDA_GUARDED_NO_BUILTIN inline void copy_and_sum_256(
     std::uint8_t* to, const std::uint8_t* from, std::size_t pieces, std::uint64_t* out) {
     leonida::shadow_keep::copy_and_sum_256(to, from, pieces, out);
 }

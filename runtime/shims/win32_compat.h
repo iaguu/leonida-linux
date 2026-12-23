@@ -47,7 +47,19 @@
 #define WINAPI
 #endif
 #define BCRYPT_RNG_ALGORITHM L"RNG"
-inline int _wcsicmp(const wchar_t* a, const wchar_t* b) { return wcscasecmp(a, b); }
+inline int _wcsicmp(const wchar_t* a, const wchar_t* b) {
+    if (!a || !b) return a == b ? 0 : (a ? 1 : -1);
+    auto fold = [](wchar_t c) -> wint_t {
+        if (c >= L'A' && c <= L'Z') return static_cast<wint_t>(c + 32);
+        if ((c >= 0x00C0 && c <= 0x00D6) || (c >= 0x00D8 && c <= 0x00DE)) return static_cast<wint_t>(c + 32);
+        return static_cast<wint_t>(c);
+    };
+    while (*a && *b) {
+        const wint_t fa = fold(*a++), fb = fold(*b++);
+        if (fa != fb) return fa < fb ? -1 : 1;
+    }
+    return *a == *b ? 0 : (*a ? 1 : -1);
+}
 #ifndef CALLBACK
 #define CALLBACK
 #endif
@@ -1343,6 +1355,18 @@ inline BOOL CreateDirectoryW(LPCWSTR path, LPSECURITY_ATTRIBUTES sa) noexcept {
     return CreateDirectoryA(win32_compat_detail::wide_to_utf8_str(path).c_str(), sa);
 }
 
+namespace win32_compat_detail {
+inline DWORD missing_path_error(const std::string& norm) noexcept {
+    const auto slash = norm.find_last_of('/');
+    if (slash == std::string::npos || slash == 0) return ERROR_FILE_NOT_FOUND;
+    const std::string parent = norm.substr(0, slash);
+    struct stat pst {};
+    if (::stat(parent.c_str(), &pst) != 0) return ERROR_PATH_NOT_FOUND;
+    if (!S_ISDIR(pst.st_mode)) return ERROR_PATH_NOT_FOUND;
+    return ERROR_FILE_NOT_FOUND;
+}
+}  // namespace win32_compat_detail
+
 inline BOOL RemoveDirectoryA(LPCSTR path) noexcept {
     if (!path) {
         SetLastError(ERROR_INVALID_PARAMETER);
@@ -1353,7 +1377,7 @@ inline BOOL RemoveDirectoryA(LPCSTR path) noexcept {
         if (c == '\\') c = '/';
     }
     if (::rmdir(norm.c_str()) == 0) return TRUE;
-    SetLastError(ERROR_PATH_NOT_FOUND);
+    SetLastError(errno == ENOENT ? win32_compat_detail::missing_path_error(norm) : ERROR_PATH_NOT_FOUND);
     return FALSE;
 }
 
@@ -1376,6 +1400,10 @@ inline BOOL DeleteFileA(LPCSTR path) noexcept {
     }
     struct stat st {};
     if (::stat(norm.c_str(), &st) == 0) {
+        if (S_ISDIR(st.st_mode) || (st.st_mode & 0222) == 0) {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
         auto& tbl = win32_compat_detail::handle_table();
         std::lock_guard<std::mutex> lock(tbl.mu);
         for (auto* s : tbl.live) {
@@ -1387,7 +1415,8 @@ inline BOOL DeleteFileA(LPCSTR path) noexcept {
         }
     }
     if (::unlink(norm.c_str()) == 0) return TRUE;
-    SetLastError(errno == ENOENT ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED);
+    SetLastError(errno == ENOENT ? win32_compat_detail::missing_path_error(norm)
+                                 : (errno == ENOTDIR ? ERROR_PATH_NOT_FOUND : ERROR_ACCESS_DENIED));
     return FALSE;
 }
 
@@ -1472,7 +1501,8 @@ inline BOOL MoveFileExA(LPCSTR from, LPCSTR to, DWORD flags) noexcept {
             return TRUE;
         }
     }
-    SetLastError(errno == ENOENT ? ERROR_FILE_NOT_FOUND : ERROR_ACCESS_DENIED);
+    SetLastError(errno == ENOENT ? win32_compat_detail::missing_path_error(s_from)
+                                 : (errno == ENOTDIR ? ERROR_PATH_NOT_FOUND : ERROR_ACCESS_DENIED));
     return FALSE;
 }
 
@@ -1570,8 +1600,9 @@ inline HANDLE CreateFileA(LPCSTR path, DWORD access, DWORD share_mode, LPSECURIT
     for (char& c : norm) if (c == '\\') c = '/';
 
     int flags = 0;
-    const bool r = (access & GENERIC_READ) != 0;
-    const bool w = (access & GENERIC_WRITE) != 0;
+    const bool r = (access & (GENERIC_READ | 0x10000000u /*GENERIC_ALL*/ | 0x02000000u /*MAXIMUM_ALLOWED*/)) != 0;
+    const bool w = (access & (GENERIC_WRITE | 0x10000000u /*GENERIC_ALL*/ | 0x02000000u /*MAXIMUM_ALLOWED*/ |
+                              0x0002u /*FILE_WRITE_DATA*/ | 0x0004u /*FILE_APPEND_DATA*/)) != 0;
     if (r && w) flags = O_RDWR;
     else if (w) flags = O_WRONLY;
     else flags = O_RDONLY;
@@ -2067,6 +2098,7 @@ enum FINDEX_INFO_LEVELS {
 
 enum FINDEX_SEARCH_OPS {
     FindExSearchNameMatch = 0,
+    FindExSearchLimitToDirectories = 1,
 };
 
 struct WIN32_FIND_DATAW {
@@ -2130,7 +2162,16 @@ inline BOOL FindNextFileW(HANDLE h, LPWIN32_FIND_DATAW out) noexcept {
         fs = static_cast<win32_compat_detail::PosixFindState*>(slot->find_state);
     }
     while (struct dirent* ent = ::readdir(fs->dir)) {
-        if (::fnmatch(fs->pattern.c_str(), ent->d_name, FNM_CASEFOLD) == 0) {
+        const std::string& pat = fs->pattern;
+        bool matched = false;
+        if (!pat.empty() && pat.back() == '.') {
+            const std::string stem_pat = pat.substr(0, pat.size() - 1);
+            matched = (std::strchr(ent->d_name, '.') == nullptr &&
+                       ::fnmatch(stem_pat.c_str(), ent->d_name, FNM_CASEFOLD) == 0);
+        } else {
+            matched = (::fnmatch(pat.c_str(), ent->d_name, FNM_CASEFOLD) == 0);
+        }
+        if (matched) {
             win32_compat_detail::fill_find_data(fs->dir_path, ent->d_name, out);
             return TRUE;
         }

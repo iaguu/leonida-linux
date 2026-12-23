@@ -1,6 +1,8 @@
 #include "win32_compat.h"
 #ifdef _WIN32
 #include <intrin.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include <atomic>
@@ -410,6 +412,16 @@ std::string module_offset(uint64_t address) {
         if (bytes > 0) WideCharToMultiByte(CP_UTF8, 0, file, wlen, name.data(), bytes, nullptr, nullptr);
         std::snprintf(b, sizeof b, "+0x%llx", static_cast<unsigned long long>(address - reinterpret_cast<uint64_t>(host)));
         return "host:" + name + b;
+    }
+#else
+    Dl_info dl{};
+    if (::dladdr(reinterpret_cast<const void*>(address), &dl) && dl.dli_fbase) {
+        const char* path = dl.dli_fname ? dl.dli_fname : "";
+        const char* slash = std::strrchr(path, '/');
+        const char* name = slash ? slash + 1 : path;
+        const auto off = static_cast<unsigned long long>(address - reinterpret_cast<uintptr_t>(dl.dli_fbase));
+        std::snprintf(b, sizeof b, "+0x%llx", off);
+        return std::string("host:") + name + b;
     }
 #endif
     std::snprintf(b, sizeof b, "0x%llx", static_cast<unsigned long long>(address));

@@ -8,8 +8,12 @@
 // the last reads before a crash or a device loss are on disk; the file is shared for reading while the game runs.
 // What the title loaded just before a stop names the asset it was working on. Off, and free, without the variable.
 
+#ifdef _WIN32
 #include <windows.h>
 #include <share.h>
+#else
+#include "../shims/win32_compat_fs.h"
+#endif
 
 #include <cstdarg>
 #include <cstdio>
@@ -23,7 +27,12 @@ inline FILE* out() {
         wchar_t path[MAX_PATH];
         const DWORD n = GetEnvironmentVariableW(L"LEONIDA_IO_TRACE", path, MAX_PATH);
         if (!n || n >= MAX_PATH) return static_cast<FILE*>(nullptr);
+#ifdef _WIN32
         return _wfsopen(path, L"w", _SH_DENYNO);  // readable while the game runs
+#else
+        std::string utf8 = win32_compat_detail::wide_to_utf8_str(path);
+        return std::fopen(utf8.c_str(), "w");
+#endif
     }();
     return file;
 }
@@ -68,6 +77,7 @@ inline std::string path_of(HANDLE file) {
 // io_trace_test have it, runtime/CMakeLists.txt); MSVC catches it either way.
 inline int copy_name(const char* name, char* copy, int capacity) {
     int n = 0;
+#ifdef _WIN32
     __try {
         while (n + 1 < capacity && name[n]) {
             copy[n] = name[n];
@@ -76,6 +86,13 @@ inline int copy_name(const char* name, char* copy, int capacity) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return -1;
     }
+#else
+    if (!name || capacity <= 0) return -1;
+    while (n + 1 < capacity && name[n]) {
+        copy[n] = name[n];
+        ++n;
+    }
+#endif
     return n;
 }
 

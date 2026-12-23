@@ -5685,4 +5685,13 @@ if(NOT WIN32)
   )
   target_include_directories(ws2_offline_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
   target_link_libraries(ws2_offline_test PRIVATE Threads::Threads)
+
+  # Block 6A: file_system.cpp (GAME:/G:/T: console VFS, overlay copy-up, tombstones, merged listings)
+  add_executable(file_system_test
+    test/file_system_test.cpp
+    shims/file_system.cpp
+    shims/registry.cpp
+  )
+  target_include_directories(file_system_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shims)
+  target_link_libraries(file_system_test PRIVATE Threads::Threads)
 endif()
